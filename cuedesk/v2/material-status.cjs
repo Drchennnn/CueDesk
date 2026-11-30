@@ -16,11 +16,18 @@ function fallbackMessages(input, original, reason) {
   const question = String(input.freeQuestion || input.question || '请根据当前内容回答');
   const isEnglish = String(input.answerLang || '').trim().toLowerCase() === 'english';
   const project = /项目|模块|特征|融合|AP|Wi[\s-]?Fi|IOD|华为|当时|你.{0,8}(?:负责|做过|用过)|\b(?:project|your\s+role|did\s+you)\b/i.test(question);
+  const behavioral = /宝洁|八大问|分歧|冲突|说服|领导|带领|合作|协作|挑战|困难|挫折|失败|压力|ddl|最后期限|时间紧|紧急|优先|主动|创新|推进|沟通|妥协|反思|收获|\b(?:conflict|disagree|persuade|leadership|teamwork|challenge|failure|deadline|priority|behavioral)\b/i.test(question);
+  const suggestionOnly = project || behavioral;
   const langRule = isEnglish ? '\n[OUTPUT LANGUAGE: ENGLISH] Respond ONLY in natural spoken English (around 50–100 words, 2–4 sentences); do NOT output Chinese in the spoken answer.' : '';
-  const messages = [...original, { role: 'system', content: PROJECT_FALLBACK + langRule + '\n个人材料状态未知，原有通用知识和AI草稿不能证明个人经历。可解释概念与方法，具体事实保留UNKNOWN。本轮口述80—160字、2—4句，选择一条简单链路，不列完整架构，不朗读资料状态。' }, { role: 'user', content: JSON.stringify({ question, output_language: isEnglish ? 'English' : 'Chinese', transcript: (input.recentTranscript || []).slice(-4), material_status: reason, answer_mode: project ? 'conditional_project_reference' : 'general_reference' }) }];
+  const extraRule = behavioral && !project
+    ? '\n本轮为通用/行为情景题，个人材料未载入。禁止因缺少个人经历拒绝回答或留空；请按 STAR 框架直接给出80—140字的条件式参考口述（以“如果遇到这类情况，我会”开头），不伪造已发生事实。'
+    : '\n个人材料状态未知，原有通用知识和AI草稿不能证明个人经历。可解释概念与方法，具体事实保留UNKNOWN。本轮口述80—160字、2—4句，选择一条简单链路，不列完整架构，不朗读资料状态。';
+  const messages = [...original, { role: 'system', content: PROJECT_FALLBACK + langRule + extraRule }, { role: 'user', content: JSON.stringify({ question, output_language: isEnglish ? 'English' : 'Chinese', transcript: (input.recentTranscript || []).slice(-4), material_status: reason, answer_mode: project ? 'conditional_project_reference' : (behavioral ? 'conditional_behavioral_star' : 'general_reference') }) }];
   if (input.images?.length) messages.at(-1).content = [...input.images.map(url => ({ type: 'image_url', image_url: { url } })), { type: 'text', text: messages.at(-1).content }];
-  const answerPolicy = project ? { lang: isEnglish ? 'english' : 'chinese', projectReference: true, suggestionOnly: true, absenceUnknown: true, requiredUnknown: ['本轮项目材料未载入，口述为条件式参考方案。'] } : { lang: isEnglish ? 'english' : 'chinese', absenceUnknown: true };
-  for (const [key, value] of Object.entries({ evidence: [], diagnostics: [reason], answerPolicy, suggestionOnly: project, blockedUnknown: null })) Object.defineProperty(messages, key, { value });
+  const answerPolicy = suggestionOnly
+    ? { lang: isEnglish ? 'english' : 'chinese', projectReference: project, behavioral, suggestionOnly: true, absenceUnknown: true, requiredUnknown: [behavioral && !project ? '本题具体个人经历缺少可用事实，口述为条件式 STAR 参考思路。' : '本轮项目材料未载入，口述为条件式参考方案。'] }
+    : { lang: isEnglish ? 'english' : 'chinese', absenceUnknown: true };
+  for (const [key, value] of Object.entries({ evidence: [], diagnostics: [reason], answerPolicy, suggestionOnly, blockedUnknown: null })) Object.defineProperty(messages, key, { value });
   return messages;
 }
 

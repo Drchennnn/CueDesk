@@ -13,10 +13,10 @@ const STEPPER_DEFAULTS = {
   hoverOpacity: 8
 };
 
-function StepperRow({ label, ariaName, value, unit, min, max, step, defaultVal, onChange }) {
+function StepperRow({ label, ariaName, value, unit, min, max, step, defaultVal, title, onChange }) {
   const fullName = ariaName || label;
   return (
-    <div className="mc-gear-row mc-gear-stepper-row">
+    <div className="mc-gear-row mc-gear-stepper-row" title={title}>
       <span className="mc-gear-stepper-label">{label}</span>
       <div className="mc-stepper-wrap">
         <div className="mc-stepper-pill">
@@ -64,29 +64,56 @@ export function GearPopover({
   onSetPreventFocus,
   onSetAllowCapture,
   onSetClickThrough,
+  onToggleSecurity,
   onOpenShortcuts,
   onClose
 }) {
   const [displays, setDisplays] = useState([]);
   const [error, setError] = useState('');
+  const [confirmExitSecurity, setConfirmExitSecurity] = useState(false);
+  const [exitingSecurity, setExitingSecurity] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setConfirmExitSecurity(false);
+      setExitingSecurity(false);
+      return;
+    }
     setError('');
+    setConfirmExitSecurity(false);
     window.mc?.getDisplays?.().then(list => setDisplays(list || [])).catch(() => {});
   }, [open]);
 
   const securityLocked = Boolean(windowState?.securityMode?.enabled);
   const preventFocus = Boolean(windowState?.preventFocus);
   const allowCapture = windowState?.allowCapture !== false;
+  const hideFromCapture = !allowCapture;
   const clickThrough = Boolean(windowState?.clickThrough);
   const autoCollapse = Boolean(workbenchPrefs?.autoCollapseChrome);
   const captureDisplayId = workbenchPrefs?.captureDisplayId || '';
 
+  const answerOpacityVal = workbenchPrefs?.answerTextOpacity ?? STEPPER_DEFAULTS.answerTextOpacity;
+  const hoverOpacityVal = workbenchPrefs?.hoverOpacity ?? STEPPER_DEFAULTS.hoverOpacity;
+  const effectiveHoverAnswerPct = Math.round((answerOpacityVal * hoverOpacityVal) / 100);
+
   const safeAction = async (fn) => {
     setError('');
     try { await fn(); }
-    catch (e) { setError(e.message); }
+    catch (e) { setError(e?.message || '操作失败'); }
+  };
+
+  const handleConfirmExitSecurity = async () => {
+    if (!onToggleSecurity || exitingSecurity) return;
+    setExitingSecurity(true);
+    setError('');
+    try {
+      await onToggleSecurity(false);
+      setConfirmExitSecurity(false);
+    } catch (e) {
+      setError(e?.message || '退出安全模式失败');
+    } finally {
+      setExitingSecurity(false);
+    }
   };
 
   const displayOptions = [
@@ -101,17 +128,17 @@ export function GearPopover({
       placement="bottom"
       align="end"
       offset={8}
-      width={232}
-      estimatedHeight={410}
+      width={242}
+      estimatedHeight={430}
       zIndex={9999}
       className="mc-gear-popover"
       role="dialog"
-      ariaLabel="会中设置"
+      ariaLabel="浮窗设置"
       trapFocus
       autoFocus
       onClose={onClose}
     >
-      <div className="mc-gear-row" title={securityLocked ? '安全模式已开启，不抢焦点已锁定' : '开启后点击本窗不抢占会议或编辑器焦点（Ctrl+Shift+8）'}>
+      <div className="mc-gear-row" title={securityLocked ? '安全模式已锁定不抢焦点' : '点击本窗不抢占外部编辑器焦点'}>
         <span>不抢焦点</span>
         <Switch
           checked={preventFocus}
@@ -121,17 +148,61 @@ export function GearPopover({
         />
       </div>
 
-      <div className="mc-gear-row" title={securityLocked ? '安全模式已开启，已强制防截屏隐藏' : '关闭后在系统截屏与屏幕共享中隐藏本窗口'}>
-        <span>允许出现在截图中</span>
+      <div className="mc-gear-row" title={securityLocked ? '已开启 · 由安全模式锁定' : '开启后在系统截屏与屏幕共享中隐藏本窗口'}>
+        <span>从屏幕捕获中隐藏窗口</span>
         <Switch
-          checked={allowCapture}
+          checked={hideFromCapture}
           disabled={securityLocked}
-          aria-label="允许出现在截图中"
-          onChange={(v) => void safeAction(() => onSetAllowCapture(v))}
+          aria-label="从屏幕捕获中隐藏窗口"
+          onChange={(hide) => void safeAction(() => onSetAllowCapture(!hide))}
         />
       </div>
 
-      <div className="mc-gear-row" title="鼠标移出窗口后自动收起顶栏和底部工具栏，仅保留阅读区">
+      {securityLocked && (
+        <div className="mc-gear-security-lock" role="note">
+          <div className="mc-gear-security-lock-row">
+            <span>已开启 · 由安全模式锁定</span>
+            {onToggleSecurity && !confirmExitSecurity && (
+              <button
+                type="button"
+                className="mc-gear-link-btn"
+                onClick={() => setConfirmExitSecurity(true)}
+              >
+                管理安全模式
+              </button>
+            )}
+          </div>
+          {confirmExitSecurity && (
+            <div className="mc-gear-security-confirm" role="alertdialog" aria-label="确认退出安全模式">
+              <div className="mc-gear-security-confirm-text">
+                退出安全模式将解除「从屏幕捕获中隐藏窗口」「不抢焦点」与「窗口置顶」的强制锁定，确定退出吗？
+              </div>
+              <div className="mc-gear-security-confirm-actions">
+                <button
+                  type="button"
+                  className="mc-btn mc-btn-sm"
+                  style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                  disabled={exitingSecurity}
+                  onClick={() => setConfirmExitSecurity(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="mc-btn mc-btn-sm mc-btn-danger"
+                  style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                  disabled={exitingSecurity}
+                  onClick={() => void handleConfirmExitSecurity()}
+                >
+                  {exitingSecurity ? '退出中…' : '确认退出'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="mc-gear-row" title="鼠标移出窗口后收起标题栏，仅保留答案内容">
         <span>自动收起标题栏</span>
         <Switch
           checked={autoCollapse}
@@ -140,7 +211,7 @@ export function GearPopover({
         />
       </div>
 
-      <div className="mc-gear-row" title="开启后正文区直接穿透到底层窗口；悬停顶栏按钮、滚动条边缘或退出条仍可点击（Ctrl+Shift+9）">
+      <div className="mc-gear-row" title="正文区穿透到底层窗口；悬停顶栏按钮或退出条可操作">
         <span>鼠标穿透</span>
         <Switch
           checked={clickThrough}
@@ -191,7 +262,6 @@ export function GearPopover({
         onChange={(v) => void onUpdatePrefs({ fontSize: v })}
       />
 
-      {/* Unified Opacity Section (fixes M19: clear meaning + zero awkward wrapping in compact window) */}
       <div className="mc-gear-section-label">透明度</div>
       <StepperRow
         label="背景"
@@ -205,8 +275,8 @@ export function GearPopover({
         onChange={(v) => void onUpdatePrefs({ bgOpacity: v })}
       />
       <StepperRow
-        label="图标与文字"
-        ariaName="图标与文字透明度"
+        label="工具与列表"
+        ariaName="工具与列表透明度"
         value={workbenchPrefs?.iconTextOpacity ?? STEPPER_DEFAULTS.iconTextOpacity}
         unit="%"
         min={0}
@@ -216,9 +286,9 @@ export function GearPopover({
         onChange={(v) => void onUpdatePrefs({ iconTextOpacity: v })}
       />
       <StepperRow
-        label="答案"
-        ariaName="答案透明度"
-        value={workbenchPrefs?.answerTextOpacity ?? STEPPER_DEFAULTS.answerTextOpacity}
+        label="阅读内容"
+        ariaName="阅读内容透明度"
+        value={answerOpacityVal}
         unit="%"
         min={0}
         max={100}
@@ -227,9 +297,10 @@ export function GearPopover({
         onChange={(v) => void onUpdatePrefs({ answerTextOpacity: v })}
       />
       <StepperRow
-        label="移出窗口后"
-        ariaName="移出窗口后透明度"
-        value={workbenchPrefs?.hoverOpacity ?? STEPPER_DEFAULTS.hoverOpacity}
+        label="移出保留"
+        ariaName="移出后保留当前可见度比例"
+        title={`移出窗口后保留当前可见度的 ${hoverOpacityVal}%（当前答案移出后约 ${effectiveHoverAnswerPct}%）`}
+        value={hoverOpacityVal}
         unit="%"
         min={0}
         max={50}
@@ -237,12 +308,10 @@ export function GearPopover({
         defaultVal={STEPPER_DEFAULTS.hoverOpacity}
         onChange={(v) => void onUpdatePrefs({ hoverOpacity: v })}
       />
+      <div className="mc-gear-opacity-preview">
+        移出后保留当前可见度的 {hoverOpacityVal}%（答案约 {effectiveHoverAnswerPct}%）
+      </div>
 
-      {securityLocked && (
-        <div className="mc-field-hint" style={{ padding: '4px 6px', fontSize: 11 }}>
-          安全模式运行中，防截屏、不抢焦点与窗口置顶已锁定。
-        </div>
-      )}
       {error && (
         <div className="mc-alert mc-alert-err" style={{ marginTop: 4, padding: '6px 8px', fontSize: 11 }}>{error}</div>
       )}

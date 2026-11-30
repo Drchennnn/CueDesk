@@ -10,8 +10,8 @@ const WORKBENCH_DEFAULT = Object.freeze({ width: 920, height: 464 });
 const WORKBENCH_MIN = Object.freeze([220, 224]);
 const WRITTEN_DEFAULT = Object.freeze({ width: 440, height: 560 });
 const WRITTEN_MIN = Object.freeze([320, 200]);
-const WRITTEN_MINI_DEFAULT = Object.freeze({ width: 280, height: 188 });
-const WRITTEN_MINI_MIN = Object.freeze([210, 108]);
+const WRITTEN_MINI_DEFAULT = Object.freeze({ width: 260, height: 116 });
+const WRITTEN_MINI_MIN = Object.freeze([220, 108]);
 const FLOATING_MODES = new Set(['workbench', 'written', 'written-mini']);
 const ALL_WINDOW_MODES = new Set(['home', 'workbench', 'written', 'written-mini']);
 
@@ -124,9 +124,11 @@ function createWorkbenchWindow({
   let hotkeyErrors = [];
   let disposed = false;
   let syncingFocus = false;
+  let lastFocusable = null;
   let lastSkipTaskbar = null;
   let lastAlwaysOnTop = null;
   let lastIgnoreMouse = null;
+  let tempFocusReturnHwnd = null;
   const ownedHotkeys = new Set();
   const traceRing = [];
   const TRACE_LIMIT = 240;
@@ -136,6 +138,7 @@ function createWorkbenchWindow({
   }
 
   function resetNativeStyleCache() {
+    lastFocusable = null;
     lastSkipTaskbar = null;
     lastAlwaysOnTop = null;
     lastIgnoreMouse = null;
@@ -267,7 +270,35 @@ function createWorkbenchWindow({
 
   // Match SuiSi: only hide taskbar icon during security mode or legacy written compact mode so OS focus & interaction stay reliable.
   function shouldSkipTaskbar() {
-    return isWrittenCompact() || isSecurityActive();
+    if (isWrittenCompact()) return true;
+    const p = prefs.getPublic();
+    return Boolean(p.securityMode.enabled && (p.securityMode.scope === 'persistent' || isFloatingMode()));
+  }
+
+  function isSessionSecurityInBackground(targetMode = mode, p = prefs.getPublic()) {
+    return Boolean(p.securityMode.enabled && p.securityMode.scope !== 'persistent' && targetMode === 'home');
+  }
+
+  function computeEffectiveHideFromCapture(targetMode = mode, p = prefs.getPublic()) {
+    if (p.securityMode.enabled && (p.securityMode.scope === 'persistent' || targetMode !== 'home')) {
+      return true;
+    }
+    if (targetMode === 'home') return false;
+    if (targetMode === 'written' || targetMode === 'written-mini') return Boolean(p.writtenHideFromCapture);
+    return Boolean(p.workbenchHideFromCapture);
+  }
+
+  function syncContentProtection(force = false) {
+    const want = computeEffectiveHideFromCapture();
+    if (force || Boolean(getStealth()) !== want) {
+      try { setStealth(want); } catch {}
+    } else {
+      const w = activeWin();
+      if (w && typeof w.setContentProtection === 'function') {
+        try { w.setContentProtection(want); } catch {}
+      }
+    }
+    return want;
   }
 
   function isWindowMaximized(w = activeWin()) {
@@ -293,6 +324,8 @@ function createWorkbenchWindow({
       tempFocus,
       clickThrough,
       allowCapture: !getStealth(),
+      effectiveHideFromCapture: computeEffectiveHideFromCapture(),
+      sessionSecurityInBackground: isSessionSecurityInBackground(),
       securityMode: { ...p.securityMode },
       hoverReveal: !!p.hoverReveal,
       autoCollapseChrome: !!p.autoCollapseChrome,
@@ -363,7 +396,7 @@ function createWorkbenchWindow({
         try {
           w.setSkipTaskbar(nextSkip);
           lastSkipTaskbar = nextSkip;
-          traceEvent('sync_skip_taskbar', { targetSkipTaskbar: nextSkip });
+          traceEvent('sync_skip_taskbar', { targetSkipTaskbar: nextSkip, focusChanged });
         } catch {}
       }
 
@@ -819,15 +852,19 @@ function createWorkbenchWindow({
     hoverHidden = false;
     if (mode === 'home') {
       tempFocus = false;
+      tempFocusReturnHwnd = null;
       clickThrough = false;
       mouseInteractive = false;
       hoverBlocked = false;
       prefs.applyPatch({ clickThrough: false }, { silent: true, save: false });
     } else if (changed) {
+      tempFocus = false;
+      tempFocusReturnHwnd = null;
       // Entering a floating window starts expanded & interactive until hover polling explicitly sees the cursor leave.
       hoverInside = true;
       try { onHoverChange(true); } catch {}
     }
+    syncContentProtection(true);
     if (!isWrittenCompact()) {
       applyModeLayout(mode);
       syncAlwaysOnTop();
@@ -880,10 +917,29 @@ function createWorkbenchWindow({
     const w = activeWin();
     if (!w || isWrittenCompact()) return getWindowState();
     const next = !!active && (effectivePreventFocus() || clickThrough);
-    tempFocus = next;
-    syncFocusAndTaskbar();
     if (next) {
+      if (!tempFocus) {
+        const fg = winNative?.getForegroundHwnd?.();
+        const selfHwnd = winNative?.readWin32HwndString?.(w);
+        tempFocusReturnHwnd = (fg && fg !== selfHwnd) ? fg : null;
+      }
+      tempFocus = true;
+      syncFocusAndTaskbar();
       try { w.focus(); } catch {}
+      if (shouldSkipTaskbar()) {
+        try { winNative?.hideTaskbarTab?.(w); } catch {}
+      }
+      traceEvent('temp_focus_enter', { returnHwnd: tempFocusReturnHwnd, skipTaskbar: shouldSkipTaskbar() });
+    } else {
+      const targetHwnd = tempFocusReturnHwnd;
+      tempFocusReturnHwnd = null;
+      let restoreResult = null;
+      if (targetHwnd && winNative?.restoreForeground) {
+        try { restoreResult = winNative.restoreForeground(w, targetHwnd); } catch {}
+      }
+      tempFocus = false;
+      syncFocusAndTaskbar();
+      traceEvent('temp_focus_exit', { targetHwnd, restoreResult, skipTaskbar: shouldSkipTaskbar() });
     }
     emitState();
     return getWindowState();
@@ -1097,12 +1153,19 @@ function createWorkbenchWindow({
     return getWindowState();
   }
 
-  function setAllowCapture(allow) {
+  function setAllowCapture(allow, scope = null) {
     const nextAllow = !!allow;
-    if (isSecurityActive() && nextAllow) {
+    const p = prefs.getPublic();
+    const target = scope || ((mode === 'written' || mode === 'written-mini') ? 'written' : 'workbench');
+    if (isSecurityActive() && nextAllow && (p.securityMode.scope === 'persistent' || mode !== 'home')) {
       throw new Error('安全模式已开启，已强制禁止出现在截图中');
     }
-    setStealth(!nextAllow);
+    if (target === 'written') {
+      prefs.applyPatch({ writtenHideFromCapture: !nextAllow });
+    } else {
+      prefs.applyPatch({ workbenchHideFromCapture: !nextAllow });
+    }
+    syncContentProtection(true);
     emitState();
     return getWindowState();
   }
@@ -1128,7 +1191,7 @@ function createWorkbenchWindow({
         savedAllowCapture
       }
     });
-    setStealth(true);
+    syncContentProtection(true);
     syncAlwaysOnTop(true);
     syncFocusAndTaskbar();
     traceEvent('enable_security', { requestedScope, effectiveScope: scope, wasEnabled });
@@ -1158,8 +1221,14 @@ function createWorkbenchWindow({
       ? false
       : (typeof options.autoEnableOnLaunch === 'boolean' ? options.autoEnableOnLaunch : current.securityMode.autoEnableOnLaunch);
 
+    const hideRestored = !restoreAllowCapture;
     prefs.applyPatch({
       preventFocus: restorePreventFocus,
+      ...(mode === 'written' || mode === 'written-mini'
+        ? { writtenHideFromCapture: hideRestored }
+        : mode === 'workbench'
+          ? { workbenchHideFromCapture: hideRestored }
+          : {}),
       securityMode: {
         enabled: false,
         scope: 'session',
@@ -1168,8 +1237,11 @@ function createWorkbenchWindow({
         savedAllowCapture: null
       }
     });
-    setStealth(!restoreAllowCapture);
-    if (!restorePreventFocus) tempFocus = false;
+    if (!restorePreventFocus) {
+      tempFocus = false;
+      tempFocusReturnHwnd = null;
+    }
+    syncContentProtection(true);
     syncAlwaysOnTop();
     syncFocusAndTaskbar();
     emitState();
@@ -1199,7 +1271,8 @@ function createWorkbenchWindow({
     const w = activeWin();
     if (!w || typeof w.setContentProtection !== 'function') return false;
     try {
-      w.setContentProtection(!!getStealth());
+      const want = syncContentProtection(true);
+      w.setContentProtection(want);
       return true;
     } catch {
       return false;
@@ -1430,11 +1503,14 @@ function createWorkbenchWindow({
     resetNativeStyleCache();
 
     const recovered = prefs.consumeRecoveredSessionSecurity?.();
-    if (recovered && typeof recovered.savedAllowCapture === 'boolean') {
-      setStealth(!recovered.savedAllowCapture);
-    } else if (isSecurityActive()) {
-      setStealth(true);
+    if (recovered && typeof recovered.savedAllowCapture === 'boolean' && mode !== 'home') {
+      if (mode === 'written' || mode === 'written-mini') {
+        prefs.applyPatch({ writtenHideFromCapture: !recovered.savedAllowCapture });
+      } else {
+        prefs.applyPatch({ workbenchHideFromCapture: !recovered.savedAllowCapture });
+      }
     }
+    syncContentProtection(true);
 
     win.on('resize', scheduleBoundsSave);
     win.on('move', scheduleBoundsSave);
@@ -1517,6 +1593,7 @@ function createWorkbenchWindow({
       if (syncingFocus) return;
       if (tempFocus) {
         tempFocus = false;
+        tempFocusReturnHwnd = null;
         syncFocusAndTaskbar();
         traceEvent('win_blur_temp_focus');
         emitState();
@@ -1530,6 +1607,7 @@ function createWorkbenchWindow({
       boundsTimer = null;
       clearUnmaximizeSettleTimers();
       clearRenderEnsureTimers();
+      tempFocusReturnHwnd = null;
       dragStart = null;
       resetNativeStyleCache();
       win = null;

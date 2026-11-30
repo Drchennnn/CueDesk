@@ -23,6 +23,113 @@ static class Program
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int nCmdShow);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out RECT lpRect);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+
+    [ComImport, Guid("56FDF342-FD6D-11d0-958A-006097C9A090"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface ITaskbarList
+    {
+        [PreserveSig] int HrInit();
+        [PreserveSig] int AddTab(IntPtr hwnd);
+        [PreserveSig] int DeleteTab(IntPtr hwnd);
+        [PreserveSig] int ActivateTab(IntPtr hwnd);
+        [PreserveSig] int SetActiveAlt(IntPtr hwnd);
+    }
+
+    static int WinHideTaskbar(string hwndArg)
+    {
+        IntPtr hwnd;
+        if (!TryParseHwndString(hwndArg, out hwnd) || !IsWindow(hwnd))
+        {
+            Console.WriteLine("{\"ok\":false,\"hidden\":false,\"reason\":\"invalid_hwnd\"}");
+            return 0;
+        }
+        try
+        {
+            Type type = Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090"));
+            ITaskbarList list = (ITaskbarList)Activator.CreateInstance(type);
+            int hrInit = list.HrInit();
+            int hrDel = list.DeleteTab(hwnd);
+            System.Runtime.InteropServices.Marshal.ReleaseComObject(list);
+            Console.WriteLine("{\"ok\":" + (hrDel == 0 ? "true" : "false") + ",\"hidden\":" + (hrDel == 0 ? "true" : "false") + ",\"hrInit\":" + hrInit + ",\"hrDel\":" + hrDel + "}");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("{\"ok\":false,\"hidden\":false,\"error\":\"" + ex.Message.Replace("\"", "'").Replace("\r", " ").Replace("\n", " ") + "\"}");
+        }
+        return 0;
+    }
+
+    static bool TryParseHwndString(string raw, out IntPtr hwnd)
+    {
+        hwnd = IntPtr.Zero;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string s = raw.Trim();
+        long val;
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!long.TryParse(s.Substring(2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out val)) return false;
+        }
+        else if (!long.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out val))
+        {
+            return false;
+        }
+        if (val <= 0) return false;
+        hwnd = new IntPtr(val);
+        return true;
+    }
+
+    static int WinGetForeground()
+    {
+        IntPtr fg = GetForegroundWindow();
+        long val = fg == IntPtr.Zero ? 0L : fg.ToInt64();
+        Console.WriteLine("{\"ok\":true,\"hwnd\":" + val.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}");
+        return 0;
+    }
+
+    static int WinRestoreForeground(string selfArg, string targetArg)
+    {
+        IntPtr selfHwnd;
+        IntPtr targetHwnd;
+        if (!TryParseHwndString(targetArg, out targetHwnd) || !IsWindow(targetHwnd) || !IsWindowVisible(targetHwnd))
+        {
+            Console.WriteLine("{\"ok\":false,\"restored\":false,\"reason\":\"invalid_target\"}");
+            return 0;
+        }
+        IntPtr fg = GetForegroundWindow();
+        if (TryParseHwndString(selfArg, out selfHwnd) && fg != IntPtr.Zero && fg != selfHwnd)
+        {
+            Console.WriteLine("{\"ok\":true,\"restored\":false,\"reason\":\"foreground_changed\"}");
+            return 0;
+        }
+        if (fg == targetHwnd)
+        {
+            Console.WriteLine("{\"ok\":true,\"restored\":true,\"reason\":\"already_foreground\"}");
+            return 0;
+        }
+        uint dummy;
+        uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out dummy) : 0;
+        uint curThread = GetCurrentThreadId();
+        uint targetThread = GetWindowThreadProcessId(targetHwnd, out dummy);
+        bool attachedFg = false;
+        bool attachedTarget = false;
+        try
+        {
+            if (fgThread != 0 && fgThread != curThread) attachedFg = AttachThreadInput(curThread, fgThread, true);
+            if (targetThread != 0 && targetThread != curThread && targetThread != fgThread) attachedTarget = AttachThreadInput(curThread, targetThread, true);
+            bool ok = SetForegroundWindow(targetHwnd);
+            IntPtr after = GetForegroundWindow();
+            Console.WriteLine("{\"ok\":true,\"restored\":" + ((ok || after == targetHwnd) ? "true" : "false") + ",\"foreground\":" + after.ToInt64().ToString(System.Globalization.CultureInfo.InvariantCulture) + "}");
+        }
+        finally
+        {
+            if (attachedTarget) AttachThreadInput(curThread, targetThread, false);
+            if (attachedFg) AttachThreadInput(curThread, fgThread, false);
+        }
+        return 0;
+    }
     delegate bool EnumChildProc(IntPtr hwnd, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr hWndParent, EnumChildProc lpEnumFunc, IntPtr lParam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, System.Text.StringBuilder lpClassName, int nMaxCount);
@@ -81,6 +188,18 @@ static class Program
             if (args.Length == 3 && args[0] == "--win-set-rect")
             {
                 return WinSetPhysicalRect(args[1], args[2]);
+            }
+            if (args.Length == 1 && args[0] == "--win-get-foreground")
+            {
+                return WinGetForeground();
+            }
+            if (args.Length == 3 && args[0] == "--win-restore-foreground")
+            {
+                return WinRestoreForeground(args[1], args[2]);
+            }
+            if (args.Length == 2 && args[0] == "--win-hide-taskbar")
+            {
+                return WinHideTaskbar(args[1]);
             }
             bool first;
             using (var mutex = new Mutex(true, "Local\\QuietCapture.FullScreen.Hotkey", out first))

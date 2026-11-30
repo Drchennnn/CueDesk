@@ -332,13 +332,13 @@ export function EvidencePanel({ attempt, defaultOpen = false, inline = false }) 
       )}
       {sorted.map((e) => (
         <div key={e.evidence_id || e.chunk_id} className="mc-evidence-item">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          <div className="mc-wb-ctrl-layer" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
             <strong style={{ fontSize: 12.5 }}>{e.document_title || '未命名资料'}</strong>
             <span className={`mc-badge ${cited.has(e.evidence_id) ? 'mc-badge-ok' : ''}`}>
               {cited.has(e.evidence_id) ? '已引用' : '仅检索'}
             </span>
           </div>
-          <div className="mc-field-hint">
+          <div className="mc-field-hint mc-wb-ctrl-layer">
             {[
               e.heading,
               e.document_type,
@@ -350,8 +350,8 @@ export function EvidencePanel({ attempt, defaultOpen = false, inline = false }) 
                   : ''
             ].filter(Boolean).join(' · ')}
           </div>
-          <pre className="mc-evidence-excerpt">{e.excerpt}</pre>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          <pre className="mc-evidence-excerpt mc-wb-read-layer">{e.excerpt}</pre>
+          <div className="mc-wb-ctrl-layer" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             <button
               type="button"
               className="mc-btn mc-btn-sm"

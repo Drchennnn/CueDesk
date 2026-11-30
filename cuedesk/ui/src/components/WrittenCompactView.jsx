@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { formatCodingSummary, normalizeCodingPrefs } from '../core/codingPrefs.js';
 import { isInteractiveTarget, startClickThroughPolling } from '../core/clickThroughHitTest.js';
 import { getActiveAttempt, getSelectedQuestion, summarizeWrittenCounts } from '../core/sessionModel.js';
+import { analyzeMiniQuestionState, isPureChoiceText } from '../core/writtenMiniModel.js';
 import { AnchoredPopover } from './AnchoredPopover.jsx';
 import { CodingPrefsPopover } from './CodingPrefsPopover.jsx';
 import { GearPopover, WorkbenchShortcutsModal } from './GearPopover.jsx';
@@ -93,34 +94,34 @@ export function buildWrittenEmptyPrompt(hotkeyShot, hotkeyRegion, writtenMode = 
   if (writtenMode === 'followup') {
     return {
       text: '可先截屏或直接输入题目 / 粘贴代码报错，由首选视觉模型多轮承接。',
-      miniText: '输入题目或点击框选截题',
+      miniText: region ? `${region} 框选 · 或点左上角开始` : '点左上角框选开始',
       hasUnbound
     };
   }
   if (shot && region) {
     return {
       text: `按 ${shot} 全屏截题或 ${region} 框选题目；长题可先点顶栏多图图标连拍。`,
-      miniText: `按 ${region} 框选或 ${shot} 全屏截题`,
+      miniText: `${region} 框选 · ${shot} 全屏`,
       hasUnbound: false
     };
   }
   if (shot) {
     return {
       text: `按 ${shot} 全屏截题，或直接点击下方「框选截题」按钮；长题可先点顶栏多图图标连拍。`,
-      miniText: `按 ${shot} 全屏截题，或点下方框选`,
+      miniText: `${shot} 全屏 · 点左上角框选`,
       hasUnbound: true
     };
   }
   if (region) {
     return {
       text: `按 ${region} 框选题目，或直接点击下方按钮截题；长题可先点顶栏多图图标连拍。`,
-      miniText: `按 ${region} 框选截题`,
+      miniText: `${region} 框选 · 下拉可全屏`,
       hasUnbound: true
     };
   }
   return {
-    text: '直接点击下方「框选截题」或「静默全屏」开始识题；也可绑定快捷键或鼠标侧键提速。',
-    miniText: '点击下方「框选截题」开始识题',
+    text: '直接点击下方「框选截题」或「全屏截题」开始识题；也可绑定快捷键或鼠标侧键提速。',
+    miniText: '点左上角框选开始',
     hasUnbound: true
   };
 }
@@ -130,9 +131,15 @@ function formatKeyShort(acc) {
 }
 
 function isPureChoiceAnswer(text) {
-  const compact = compactWrittenAnswer(text);
-  return Boolean(compact && /^[A-H]+(?:\n[A-H]+)*$/.test(compact));
+  return isPureChoiceText(text);
 }
+
+const MINI_OPACITY_CHANNELS = [
+  { id: 'bg', short: '背景', label: '背景', key: 'bgOpacity', min: 0, max: 100, step: 5, def: 82 },
+  { id: 'icon', short: '控件', label: '图标与文字', key: 'iconTextOpacity', min: 0, max: 100, step: 5, def: 100 },
+  { id: 'answer', short: '答案', label: '答案', key: 'answerTextOpacity', min: 0, max: 100, step: 5, def: 100 },
+  { id: 'hover', short: '移出', label: '移出保留', key: 'hoverOpacity', min: 0, max: 50, step: 5, def: 8 }
+];
 
 export function WrittenCompactView({
   settings,
@@ -158,31 +165,38 @@ export function WrittenCompactView({
   onSetPreventFocus,
   onSetAllowCapture,
   onSetClickThrough,
+  onToggleSecurity,
   onToggleMiniMode,
   onSettingsUpdated,
   onOpenFullSettings
 }) {
   const [draftText, setDraftText] = useState('');
   const [inputFocused, setInputFocused] = useState(false);
+  const [keyboardFocused, setKeyboardFocused] = useState(false);
   const [gearOpen, setGearOpen] = useState(false);
   const [shortcutModalOpen, setShortcutModalOpen] = useState(false);
   const [codingPopoverOpen, setCodingPopoverOpen] = useState(false);
   const [shotMenuOpen, setShotMenuOpen] = useState(false);
+  const [miniCaptureMenuOpen, setMiniCaptureMenuOpen] = useState(false);
+  const [miniQuickChannel, setMiniQuickChannel] = useState('bg');
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [lightboxImage, setLightboxImage] = useState(null);
   const [copiedId, setCopiedId] = useState('');
   const [localMsg, setLocalMsg] = useState('');
-  const [localHoverInside, setLocalHoverInside] = useState(true);
+  const [localHoverInside, setLocalHoverInside] = useState(Boolean(hoverInside));
 
   const shellRef = useRef(null);
   const gearBtnRef = useRef(null);
   const shotBtnRef = useRef(null);
+  const miniCaptureBtnRef = useRef(null);
   const codingBtnRef = useRef(null);
   const modelBtnRef = useRef(null);
   const readerRef = useRef(null);
   const inputRef = useRef(null);
+  const miniSettingsRef = useRef(null);
   const mouseInteractiveRef = useRef(false);
   const windowDraggingRef = useRef(false);
+  const pendingStandardGearRef = useRef(false);
 
   const validSession = writtenSession && writtenSession.scene === 'written' ? writtenSession : null;
   const questions = validSession?.questions || [];
@@ -241,8 +255,30 @@ export function WrittenCompactView({
     if (keep !== 'gear') setGearOpen(false);
     if (keep !== 'coding') setCodingPopoverOpen(false);
     if (keep !== 'shot') setShotMenuOpen(false);
+    if (keep !== 'mini-shot') setMiniCaptureMenuOpen(false);
     if (keep !== 'model') setModelPopoverOpen(false);
   }, []);
+
+  // Keep renderer hover mirror aligned with main-process cursor polling (fixes Mini hover-leave stuck true)
+  useEffect(() => {
+    setLocalHoverInside(Boolean(hoverInside));
+  }, [hoverInside]);
+
+  // When expanding from Mini Quick Settings ("更多设置"), automatically open full GearPopover in Standard Mode
+  useEffect(() => {
+    if (!compactMini && pendingStandardGearRef.current) {
+      pendingStandardGearRef.current = false;
+      setMiniCaptureMenuOpen(false);
+      setGearOpen(true);
+    }
+  }, [compactMini]);
+
+  // Focus Mini D2 Quick Settings overlay when opened so any underlying button tooltip clears immediately
+  useEffect(() => {
+    if (compactMini && gearOpen) {
+      miniSettingsRef.current?.focus?.({ preventScroll: true });
+    }
+  }, [compactMini, gearOpen]);
 
   // Scroll reader appropriately when questions or answer status change
   useLayoutEffect(() => {
@@ -295,10 +331,10 @@ export function WrittenCompactView({
     }
   }, []);
 
-  // Suppress hover-reveal & auto-collapse while interactive overlays or input are active
+  // Suppress hover-reveal & auto-collapse while interactive overlays or keyboard focus are active
   const isAnimationSuppressed = Boolean(
-    gearOpen || shortcutModalOpen || codingPopoverOpen || shotMenuOpen || modelPopoverOpen ||
-    lightboxImage || inputFocused || windowState?.tempFocus
+    gearOpen || shortcutModalOpen || codingPopoverOpen || shotMenuOpen || miniCaptureMenuOpen ||
+    modelPopoverOpen || lightboxImage || inputFocused || keyboardFocused || windowState?.tempFocus
   );
   useEffect(() => {
     void window.mc?.setHoverBlocked?.(isAnimationSuppressed)?.catch?.(() => {});
@@ -327,11 +363,13 @@ export function WrittenCompactView({
     return () => off?.();
   }, [questions, selectedIdx, onSelectQuestion, onEndSession]);
 
-  // Escape closes lightbox / popovers first, or returns to Home when idle
+  // Escape closes lightbox / popovers / mini quick settings first, or returns to Home when idle
   useEffect(() => {
     const onKey = (e) => {
       if (e.key !== 'Escape') return;
       if (lightboxImage) { e.preventDefault(); setLightboxImage(null); return; }
+      if (miniCaptureMenuOpen) { e.preventDefault(); setMiniCaptureMenuOpen(false); return; }
+      if (compactMini && gearOpen) { e.preventDefault(); setGearOpen(false); return; }
       if (gearOpen || codingPopoverOpen || shotMenuOpen || modelPopoverOpen || shortcutModalOpen) return;
       if (inputFocused) { inputRef.current?.blur?.(); return; }
       if (!isStreaming) {
@@ -341,7 +379,7 @@ export function WrittenCompactView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [lightboxImage, gearOpen, codingPopoverOpen, shotMenuOpen, modelPopoverOpen, shortcutModalOpen, inputFocused, isStreaming, onRestore]);
+  }, [lightboxImage, miniCaptureMenuOpen, compactMini, gearOpen, codingPopoverOpen, shotMenuOpen, modelPopoverOpen, shortcutModalOpen, inputFocused, isStreaming, onRestore]);
 
   // SuiSi JS pointer window dragging
   const handleTopbarPointerDown = useCallback((e) => {
@@ -430,6 +468,7 @@ export function WrittenCompactView({
   const iconAlpha = Math.max(0.05, Math.min(1, (workbenchPrefs?.iconTextOpacity ?? 100) / 100));
   const answerAlpha = Math.max(0.05, Math.min(1, (workbenchPrefs?.answerTextOpacity ?? 100) / 100));
   const hoverOpacityVal = Math.max(0.02, Math.min(0.5, (workbenchPrefs?.hoverOpacity ?? 8) / 100));
+  const isZeroBg = bgAlpha <= 0.01;
   const effectiveHoverInside = hoverInside || localHoverInside || isAnimationSuppressed;
   const shellOpacity = hoverReveal && !effectiveHoverInside ? hoverOpacityVal : 1;
   const shouldCollapseChrome = autoCollapseChrome && !effectiveHoverInside && !isAnimationSuppressed;
@@ -441,6 +480,38 @@ export function WrittenCompactView({
     '--mc-wb-font-size': `${workbenchPrefs?.fontSize ?? 14}px`,
     opacity: shellOpacity,
     transition: 'opacity 180ms ease'
+  };
+
+  const shellHoverHandlers = {
+    onPointerEnter: () => {
+      shellRef.current?.classList.remove('is-chrome-collapsed');
+      setLocalHoverInside(true);
+      if (!hoverInside) void window.mc?.setHoverTracking?.(true)?.catch?.(() => {});
+    },
+    onMouseEnter: () => {
+      shellRef.current?.classList.remove('is-chrome-collapsed');
+      setLocalHoverInside(true);
+      if (!hoverInside) void window.mc?.setHoverTracking?.(true)?.catch?.(() => {});
+    },
+    onPointerMove: () => {
+      shellRef.current?.classList.remove('is-chrome-collapsed');
+      if (!localHoverInside) setLocalHoverInside(true);
+    },
+    onPointerDownCapture: () => {
+      shellRef.current?.classList.remove('is-chrome-collapsed');
+      if (!localHoverInside) setLocalHoverInside(true);
+    },
+    onMouseLeave: () => setLocalHoverInside(false),
+    onFocusCapture: (e) => {
+      if (e.target instanceof Element && e.target.matches?.(':focus-visible')) {
+        setKeyboardFocused(true);
+      }
+    },
+    onBlurCapture: (e) => {
+      if (!e.currentTarget.contains(e.relatedTarget)) {
+        setKeyboardFocused(false);
+      }
+    }
   };
 
   // Compute live footer latency / status summary
@@ -491,87 +562,127 @@ export function WrittenCompactView({
   }, [settings?.ui?.hotkeyShot, settings?.capture?.hotkeyRegion]);
 
   // =========================================================================
-  // MINI CHOICE STRIP MODE (One-click compact overlay, still on workbench-window)
+  // MINI CHOICE STRIP MODE (Glanceable HUD Answer Strip, Default 260x116)
   // =========================================================================
   if (compactMini) {
     const curProblemIdx = selectedQuestion ? writtenCounts.getProblemIndex(selectedQuestion.id) : 0;
+    const miniState = analyzeMiniQuestionState({ question: selectedQuestion, attempt, rows });
+    const canAutoCollapseMini = autoCollapseChrome && questions.length > 0 && !isStreaming && !effectiveHoverInside && !isAnimationSuppressed;
+    const activeOpacityCh = MINI_OPACITY_CHANNELS.find(c => c.id === miniQuickChannel) || MINI_OPACITY_CHANNELS[0];
+    const activeOpacityVal = workbenchPrefs?.[activeOpacityCh.key] ?? activeOpacityCh.def;
+    const answerOpacityPct = workbenchPrefs?.answerTextOpacity ?? 100;
+    const hoverOpacityPct = workbenchPrefs?.hoverOpacity ?? 8;
+    const effectiveHoverAnswerPct = Math.round((answerOpacityPct * hoverOpacityPct) / 100);
+
+    const openStandardForCurrent = () => {
+      setMiniCaptureMenuOpen(false);
+      setGearOpen(false);
+      onToggleMiniMode?.(false);
+    };
+
+    const openStandardWithGear = () => {
+      pendingStandardGearRef.current = true;
+      setMiniCaptureMenuOpen(false);
+      setGearOpen(false);
+      onToggleMiniMode?.(false);
+    };
+
     return (
       <>
         <section
-          className={`mc-wf-shell mc-wf-mini${effectiveHoverInside ? ' is-hover-in' : ''}${shouldCollapseChrome ? ' is-chrome-collapsed' : ''}`}
+          ref={shellRef}
+          className={`mc-wf-shell mc-wf-mini${effectiveHoverInside ? ' is-hover-in' : ''}${canAutoCollapseMini ? ' is-chrome-collapsed' : ''}${isZeroBg ? ' is-zero-bg' : ''}`}
           style={shellStyle}
           aria-label="笔试极简选项条"
+          {...shellHoverHandlers}
         >
+          {/* Top overlay bar: stays out of answer box flow so auto-collapse causes 0px vertical jump */}
           <header className="mc-wf-mini-header" data-interactive="true" onPointerDown={handleTopbarPointerDown}>
-            <strong className="mc-wf-mini-title" title="拖动移动小窗">
-              {clickThrough
-                ? '穿透中'
-                : writtenCounts.problemCount > 0
-                  ? `第 ${curProblemIdx}/${writtenCounts.problemCount} 题${selectedQuestion?.isFollowup ? '·追问' : ''}`
-                  : '笔试极简条'}
-            </strong>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+            <div className="mc-wf-mini-header-left">
+              <div className="mc-wf-mini-capture-split" data-no-drag="true">
+                <button
+                  type="button"
+                  className="mc-wf-mini-action"
+                  disabled={!ready || batch?.busy || isStreaming}
+                  title={isStreaming ? '正在识题中' : (ready ? `框选截题（${formatKeyShort(settings?.capture?.hotkeyRegion)}）` : '请先配置视觉模型')}
+                  aria-label="框选截题"
+                  onClick={() => {
+                    setMiniCaptureMenuOpen(false);
+                    onCapture?.('region');
+                  }}
+                >
+                  <IconScan size={11} />
+                  <span>框选</span>
+                </button>
+                <button
+                  ref={miniCaptureBtnRef}
+                  type="button"
+                  className={`mc-wf-mini-split-caret${miniCaptureMenuOpen ? ' is-active' : ''}`}
+                  disabled={!ready || batch?.busy || isStreaming}
+                  title="选择截题方式"
+                  aria-label="更多截题方式"
+                  aria-expanded={miniCaptureMenuOpen}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMiniCaptureMenuOpen(v => { const n = !v; if (n) closeOtherPopovers('mini-shot'); return n; });
+                  }}
+                >
+                  <IconChevronDown size={10} />
+                </button>
+              </div>
+
               {questions.length > 1 && (
-                <>
+                <div className="mc-wf-mini-pager" data-no-drag="true">
                   <button
                     type="button"
-                    className="mc-icon-btn mc-wf-mini-btn"
+                    className="mc-wf-mini-icon-btn"
                     disabled={selectedIdx <= 0}
                     title="上一题"
                     aria-label="上一题"
                     onClick={() => selectedIdx > 0 && onSelectQuestion?.(questions[selectedIdx - 1].id)}
                   >
-                    <IconChevronLeft size={12} />
+                    <IconChevronLeft size={11} />
                   </button>
+                  <span className="mc-wf-mini-idx" title={writtenCounts.summaryText}>
+                    {curProblemIdx}/{writtenCounts.problemCount}{selectedQuestion?.isFollowup ? '·追' : ''}
+                  </span>
                   <button
                     type="button"
-                    className="mc-icon-btn mc-wf-mini-btn"
+                    className="mc-wf-mini-icon-btn"
                     disabled={selectedIdx >= questions.length - 1}
                     title="下一题"
                     aria-label="下一题"
                     onClick={() => selectedIdx < questions.length - 1 && onSelectQuestion?.(questions[selectedIdx + 1].id)}
                   >
-                    <IconChevronRight size={12} />
+                    <IconChevronRight size={11} />
                   </button>
-                </>
+                </div>
               )}
+
+              {clickThrough && (
+                <span className="mc-wf-mini-ct-tag">穿透</span>
+              )}
+            </div>
+
+            <div className="mc-wf-mini-drag-gap" title="拖动小窗" />
+
+            <div className="mc-wf-mini-header-right" data-no-drag="true">
               <button
                 type="button"
-                className="mc-btn mc-btn-sm"
-                style={{ height: 20, padding: '0 5px', fontSize: 10.5 }}
-                disabled={miniFontSize <= 12}
-                title="缩小选项字号"
-                aria-label="缩小字号"
-                onClick={() => patchWrittenCfg({ miniFontSize: Math.max(12, miniFontSize - 2) })}
+                className="mc-wf-mini-action"
+                title={questions.length > 0 ? '看解析（展开本题）' : '切回标准浮窗'}
+                aria-label={questions.length > 0 ? '看解析' : '展开标准笔试浮窗'}
+                onClick={openStandardForCurrent}
               >
-                A−
-              </button>
-              <button
-                type="button"
-                className="mc-btn mc-btn-sm"
-                style={{ height: 20, padding: '0 5px', fontSize: 10.5 }}
-                disabled={miniFontSize >= 64}
-                title="放大选项字号"
-                aria-label="放大字号"
-                onClick={() => patchWrittenCfg({ miniFontSize: Math.min(64, miniFontSize + 2) })}
-              >
-                A+
-              </button>
-              <button
-                type="button"
-                className="mc-icon-btn mc-wf-mini-btn"
-                title="展开标准笔试浮窗（支持多轮追问与 Coding 偏好）"
-                aria-label="展开标准笔试浮窗"
-                onClick={() => onToggleMiniMode?.(false)}
-              >
-                <IconMaximize2 size={12} />
+                <span>{questions.length > 0 ? '看解析' : '标准'}</span>
               </button>
               <button
                 ref={gearBtnRef}
                 type="button"
-                className={`mc-icon-btn mc-wf-mini-btn${gearOpen ? ' is-active' : ''}`}
-                title="笔试浮窗设置"
+                className={`mc-wf-mini-icon-btn${gearOpen ? ' is-active' : ''}`}
+                title="笔试设置"
                 aria-label="笔试设置"
+                aria-expanded={gearOpen}
                 onClick={(e) => {
                   e.stopPropagation();
                   setGearOpen(v => { const n = !v; if (n) closeOtherPopovers('gear'); return n; });
@@ -579,110 +690,392 @@ export function WrittenCompactView({
               >
                 <IconSettings size={12} />
               </button>
-              <button
-                type="button"
-                className="mc-icon-btn mc-wf-mini-btn"
-                title="返回主界面 (Esc)"
-                aria-label="返回主界面"
-                onClick={onRestore}
-              >
-                <IconArrowLeft size={12} />
-              </button>
             </div>
           </header>
 
-          {error && <div role="alert" className="mc-alert mc-alert-err" style={{ fontSize: 10.5, padding: '3px 6px', margin: '3px 6px 0' }}>{error}</div>}
+          {/* Main answer / status canvas: answer layer strictly uses --mc-answer-alpha, controls use --mc-icon-alpha */}
+          <div
+            ref={readerRef}
+            className="mc-wf-mini-body"
+            data-scrollable="true"
+            data-click-through-passive={clickThrough ? 'true' : undefined}
+            role="region"
+            aria-label="笔试极简答案"
+            onPointerDown={handleTopbarPointerDown}
+          >
+            {error && !selectedQuestion && (
+              <div role="alert" className="mc-wf-mini-ctrl mc-wf-mini-inline-err">{error}</div>
+            )}
 
-          <div ref={readerRef} className="mc-wf-mini-body" data-scrollable="true" role="region" aria-label="笔试模型回答">
-            {rows.length > 0 ? rows.map((result, index) => (
-              <div
-                key={result.id || index}
-                className="mc-wf-mini-row"
-                style={{
-                  gridTemplateColumns: showModelNames ? 'minmax(52px, 36%) minmax(0, 1fr)' : '14px minmax(0, 1fr)'
-                }}
-              >
-                <span className="mc-wf-mini-model" title={[result.name, result.model].filter(Boolean).join(' · ')}>
-                  {showModelNames ? `${index + 1} ${result.model || result.name}` : String(index + 1)}
-                </span>
-                {result.status === 'done' ? (
-                  <div style={{ minWidth: 0, gridColumn: isPureChoiceAnswer(result.text) ? undefined : '1 / -1' }}>
-                    <WrittenAnswerContent
-                      value={result.text}
-                      fontSize={isPureChoiceAnswer(result.text) ? miniFontSize : Math.min(miniFontSize, workbenchPrefs?.fontSize ?? 14)}
-                      compact
-                    />
-                  </div>
-                ) : (
-                  <span style={{ fontSize: result.status === 'pending' ? 13 : 11, color: result.status === 'error' ? 'var(--danger)' : 'var(--text-muted)' }}>
-                    {result.status === 'pending' ? '…' : result.error || '已停止'}
-                  </span>
-                )}
-              </div>
-            )) : (
-              <div className="mc-wf-mini-empty" data-interactive="true">
-                <div>{ready ? emptyPrompt.miniText : '视觉模型未配置'}</div>
+            {miniState.kind === 'empty' ? (
+              <div className="mc-wf-mini-empty mc-wf-mini-ctrl">
                 {ready ? (
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
-                    <button type="button" className="mc-btn mc-btn-sm mc-btn-primary" disabled={batch?.busy} onClick={() => onCapture?.('region')}>
-                      <IconScan size={11} /> 框选截题
-                    </button>
-                    {emptyPrompt.hasUnbound && (
-                      <button type="button" className="mc-btn mc-btn-sm" onClick={() => setShortcutModalOpen(true)}>
-                        设置快捷键
+                  <>
+                    <div className="mc-wf-mini-hint">{emptyPrompt.miniText}</div>
+                    {hasStaged && (
+                      <button
+                        type="button"
+                        className="mc-wf-mini-pill-btn"
+                        data-interactive="true"
+                        onClick={() => batchController?.sendBatch?.()}
+                      >
+                        已暂存 {stagedImages.length} 张 · 发题
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <div className="mc-wf-mini-unready">
+                    <span className="mc-wf-mini-hint">视觉模型未配置</span>
+                    {onOpenVisionSettings && (
+                      <button
+                        type="button"
+                        className="mc-wf-mini-pill-btn"
+                        data-interactive="true"
+                        onClick={onOpenVisionSettings}
+                      >
+                        去配置
                       </button>
                     )}
                   </div>
-                ) : onOpenVisionSettings && (
-                  <button type="button" className="mc-btn mc-btn-sm" onClick={onOpenVisionSettings}>
-                    去配置截图模型
-                  </button>
                 )}
+              </div>
+            ) : miniState.kind === 'streaming' ? (
+              <div className="mc-wf-mini-state-box">
+                {miniState.partialPreview && (
+                  <div className="mc-wf-mini-answer mc-wf-mini-partial-choice" style={{ fontSize: Math.min(miniFontSize, 26) }}>
+                    {miniState.partialPreview}
+                  </div>
+                )}
+                <div className="mc-wf-mini-ctrl mc-wf-mini-status-row">
+                  <span className="mc-wf-mini-status-text">{miniState.progressLabel}</span>
+                  <button
+                    type="button"
+                    className="mc-wf-mini-pill-btn"
+                    data-interactive="true"
+                    onClick={() => miniState.requestId && onCancel?.(miniState.requestId)}
+                  >
+                    停止
+                  </button>
+                </div>
+              </div>
+            ) : miniState.kind === 'error' ? (
+              <div className="mc-wf-mini-state-box">
+                <div className="mc-wf-mini-answer mc-wf-mini-error-text" title={miniState.fullError}>
+                  {miniState.title}：{miniState.errorText}
+                </div>
+                <div className="mc-wf-mini-ctrl mc-wf-mini-status-row">
+                  <button
+                    type="button"
+                    className="mc-wf-mini-pill-btn"
+                    data-interactive="true"
+                    onClick={() => selectedQuestion && onRegenerateQuestion?.(selectedQuestion.id)}
+                  >
+                    重试
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-wf-mini-link-btn"
+                    data-interactive="true"
+                    onClick={openStandardForCurrent}
+                  >
+                    {miniState.hasPriorAnswer ? '看原答' : '看详情'}
+                  </button>
+                </div>
+              </div>
+            ) : miniState.kind === 'divergent' ? (
+              <div className="mc-wf-mini-state-box">
+                <div className="mc-wf-mini-answer mc-wf-mini-divergent-val" style={{ fontSize: Math.min(miniFontSize, 28) }}>
+                  {miniState.displayChoices}
+                </div>
+                <div className="mc-wf-mini-ctrl mc-wf-mini-status-row">
+                  <span className="mc-wf-mini-diff-tag">结果不同</span>
+                  <button
+                    type="button"
+                    className="mc-wf-mini-pill-btn"
+                    data-interactive="true"
+                    onClick={openStandardForCurrent}
+                  >
+                    看解析
+                  </button>
+                </div>
+              </div>
+            ) : miniState.kind === 'choice' ? (
+              <div className="mc-wf-mini-state-box">
+                <button
+                  type="button"
+                  className="mc-wf-mini-answer mc-wf-mini-choice-btn"
+                  data-interactive="true"
+                  title={copiedId === 'mini-choice' ? '已复制' : '点击复制答案'}
+                  style={{ fontSize: miniFontSize }}
+                  onClick={() => void handleCopyText('mini-choice', miniState.copyText)}
+                >
+                  {miniState.answer}
+                </button>
+                {(copiedId === 'mini-choice' || miniState.errCount > 0 || hasStaged) && (
+                  <div className="mc-wf-mini-ctrl mc-wf-mini-sub-note">
+                    {copiedId === 'mini-choice' && <span>已复制</span>}
+                    {miniState.errCount > 0 && (
+                      <button type="button" className="mc-wf-mini-link-btn" data-interactive="true" onClick={openStandardForCurrent}>
+                        {miniState.errCount}个接口失败 · 看解析
+                      </button>
+                    )}
+                    {hasStaged && (
+                      <button type="button" className="mc-wf-mini-link-btn" data-interactive="true" onClick={() => batchController?.sendBatch?.()}>
+                        暂存{stagedImages.length}张 · 发题
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : miniState.kind === 'short-text' ? (
+              <div className="mc-wf-mini-state-box">
+                <button
+                  type="button"
+                  className="mc-wf-mini-answer mc-wf-mini-short-btn"
+                  data-interactive="true"
+                  title={copiedId === 'mini-short' ? '已复制' : '点击复制结论'}
+                  style={{ fontSize: Math.min(miniFontSize, 20) }}
+                  onClick={() => void handleCopyText('mini-short', miniState.copyText)}
+                >
+                  {miniState.text}
+                </button>
+                {copiedId === 'mini-short' && (
+                  <div className="mc-wf-mini-ctrl mc-wf-mini-sub-note"><span>已复制</span></div>
+                )}
+              </div>
+            ) : (
+              <div className="mc-wf-mini-state-box">
+                {miniState.shortLine && (
+                  <div className="mc-wf-mini-answer mc-wf-mini-long-preview" title={miniState.shortLine}>
+                    {miniState.shortLine}
+                  </div>
+                )}
+                <div className="mc-wf-mini-ctrl mc-wf-mini-status-row">
+                  <button
+                    type="button"
+                    className="mc-wf-mini-pill-btn"
+                    data-interactive="true"
+                    onClick={openStandardForCurrent}
+                  >
+                    {miniState.badge}
+                  </button>
+                  {miniState.errCount > 0 && (
+                    <span className="mc-wf-mini-status-text">{miniState.errCount}失败</span>
+                  )}
+                </div>
               </div>
             )}
           </div>
 
-          <footer className="mc-wf-mini-footer" data-interactive="true">
-            {isStreaming ? (
-              <button type="button" className="mc-btn mc-btn-sm" style={{ height: 20, padding: '0 6px', fontSize: 10.5 }} onClick={() => attempt && onCancel?.(attempt.requestId)}>
-                停止
-              </button>
-            ) : (
-              <button type="button" className="mc-btn mc-btn-sm" style={{ height: 20, padding: '0 6px', fontSize: 10.5 }} disabled={!ready} onClick={() => onCapture?.('region')}>
-                框选
-              </button>
-            )}
-            <span style={{ fontSize: 10.5, color: 'var(--text-faint)' }}>
-              暂存 {stagedImages.length}/12
-            </span>
-            <span style={{ marginLeft: 'auto', fontSize: 10.5, color: 'var(--text-faint)' }}>
-              {rows.length ? `${rows.filter(r => r.status === 'done').length}/${rows.length}` : '0/0'}
-            </span>
-          </footer>
-
-          {clickThrough && (
-            <div className="mc-clickthrough-pill" data-interactive="true" role="status">
-              <IconMousePointer size={11} />
-              <span>穿透 · {clickThroughKeyLabel}</span>
-              <button type="button" className="mc-btn mc-btn-sm" style={{ height: 19, padding: '0 6px', fontSize: 10 }} onClick={() => void onSetClickThrough?.(false)}>
+          {/* Click-through unlock pill */}
+          {clickThrough && !gearOpen && (
+            <div className="mc-clickthrough-pill mc-wf-mini-ct-pill" data-interactive="true" role="status">
+              <IconMousePointer size={10} />
+              <span>{clickThroughKeyLabel}</span>
+              <button
+                type="button"
+                className="mc-wf-mini-pill-btn"
+                onClick={() => void onSetClickThrough?.(false)}
+              >
                 退出
               </button>
             </div>
           )}
+
+          {/* D2 Mini Quick Settings Inline Overlay (fits 220x108 with 0 clipping and 0 OS window resize) */}
+          {gearOpen && (
+            <div
+              ref={miniSettingsRef}
+              tabIndex={-1}
+              className="mc-wf-mini-settings"
+              data-interactive="true"
+              role="dialog"
+              aria-label="极简快捷设置"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="mc-wf-ms-top">
+                <div className="mc-wf-ms-font">
+                  <span className="mc-wf-ms-lbl">字号</span>
+                  <button
+                    type="button"
+                    className="mc-wf-ms-step"
+                    disabled={miniFontSize <= 12}
+                    aria-label="缩小答案字号"
+                    onClick={() => patchWrittenCfg({ miniFontSize: Math.max(12, miniFontSize - 2) })}
+                  >
+                    −
+                  </button>
+                  <span className="mc-wf-ms-val">{miniFontSize}</span>
+                  <button
+                    type="button"
+                    className="mc-wf-ms-step"
+                    disabled={miniFontSize >= 64}
+                    aria-label="放大答案字号"
+                    onClick={() => patchWrittenCfg({ miniFontSize: Math.min(64, miniFontSize + 2) })}
+                  >
+                    +
+                  </button>
+                </div>
+
+                <div className="mc-wf-ms-toggles">
+                  <button
+                    type="button"
+                    className={`mc-wf-ms-chip${autoCollapseChrome ? ' is-on' : ''}`}
+                    aria-pressed={autoCollapseChrome}
+                    title="鼠标移出后自动收起顶栏"
+                    onClick={() => void onUpdatePrefs?.({ autoCollapseChrome: !autoCollapseChrome })}
+                  >
+                    收起
+                  </button>
+                  <button
+                    type="button"
+                    className={`mc-wf-ms-chip${clickThrough ? ' is-on' : ''}`}
+                    aria-pressed={clickThrough}
+                    title={`鼠标穿透（${clickThroughKeyLabel} 退出）`}
+                    onClick={() => {
+                      const next = !clickThrough;
+                      void onSetClickThrough?.(next);
+                      if (next) setGearOpen(false);
+                    }}
+                  >
+                    穿透
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-wf-ms-close"
+                    aria-label="关闭极简设置"
+                    title="关闭"
+                    onClick={() => setGearOpen(false)}
+                  >
+                    <IconX size={11} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="mc-wf-ms-tabs" role="tablist" aria-label="透明度调节项">
+                {MINI_OPACITY_CHANNELS.map(ch => {
+                  const val = workbenchPrefs?.[ch.key] ?? ch.def;
+                  const active = ch.id === miniQuickChannel;
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      className={`mc-wf-ms-tab${active ? ' is-active' : ''}`}
+                      onClick={() => setMiniQuickChannel(ch.id)}
+                    >
+                      {ch.short}{val}%
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mc-wf-ms-adjust">
+                <div className="mc-wf-ms-adjust-left">
+                  <span className="mc-wf-ms-adjust-lbl" title={activeOpacityCh.id === 'hover' ? `移出后保留当前可见度的 ${hoverOpacityPct}%（答案约 ${effectiveHoverAnswerPct}%）` : undefined}>
+                    {activeOpacityCh.id === 'hover'
+                      ? `移出 ${hoverOpacityPct}% (答≈${effectiveHoverAnswerPct}%)`
+                      : `${activeOpacityCh.label} ${activeOpacityVal}%`}
+                  </span>
+                  <span
+                    className="mc-wf-ms-preview"
+                    aria-hidden="true"
+                    style={activeOpacityCh.id === 'bg'
+                      ? { background: `rgba(var(--wb-fg-rgb), ${Math.max(0.06, bgAlpha * 0.45)})`, opacity: 1 }
+                      : {
+                        opacity: activeOpacityCh.id === 'icon'
+                          ? iconAlpha
+                          : activeOpacityCh.id === 'answer'
+                            ? answerAlpha
+                            : Math.max(0.03, (answerAlpha * hoverOpacityPct) / 100)
+                      }}
+                  >
+                    {activeOpacityCh.id === 'bg' ? '' : activeOpacityCh.id === 'icon' ? '框选' : 'BC'}
+                  </span>
+                </div>
+                <div className="mc-wf-ms-adjust-btns">
+                  <button
+                    type="button"
+                    className="mc-wf-ms-step"
+                    disabled={activeOpacityVal <= activeOpacityCh.min}
+                    aria-label={`减小${activeOpacityCh.label}透明度`}
+                    onClick={() => void onUpdatePrefs?.({ [activeOpacityCh.key]: Math.max(activeOpacityCh.min, activeOpacityVal - activeOpacityCh.step) })}
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-wf-ms-step"
+                    disabled={activeOpacityVal >= activeOpacityCh.max}
+                    aria-label={`增大${activeOpacityCh.label}透明度`}
+                    onClick={() => void onUpdatePrefs?.({ [activeOpacityCh.key]: Math.min(activeOpacityCh.max, activeOpacityVal + activeOpacityCh.step) })}
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-wf-ms-step"
+                    disabled={activeOpacityVal === activeOpacityCh.def}
+                    title={`重置为 ${activeOpacityCh.def}%`}
+                    aria-label={`重置${activeOpacityCh.label}`}
+                    onClick={() => void onUpdatePrefs?.({ [activeOpacityCh.key]: activeOpacityCh.def })}
+                  >
+                    <IconRefresh size={10} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="mc-wf-ms-foot">
+                <button type="button" className="mc-wf-ms-foot-btn" onClick={openStandardWithGear}>
+                  更多设置
+                </button>
+                <button type="button" className="mc-wf-ms-foot-btn is-home" onClick={onRestore}>
+                  回首页
+                </button>
+              </div>
+            </div>
+          )}
         </section>
 
-        <GearPopover
-          open={gearOpen}
-          anchorRef={gearBtnRef}
-          workbenchPrefs={workbenchPrefs}
-          windowState={windowState}
-          onUpdatePrefs={onUpdatePrefs}
-          onSetPreventFocus={onSetPreventFocus}
-          onSetAllowCapture={onSetAllowCapture}
-          onSetClickThrough={onSetClickThrough}
-          onOpenShortcuts={() => setShortcutModalOpen(true)}
-          onClose={() => setGearOpen(false)}
-        />
+        {/* Compact Capture Method Dropdown for Mini Strip (enables full-screen capture without hotkeys) */}
+        <AnchoredPopover
+          open={miniCaptureMenuOpen}
+          anchorRef={miniCaptureBtnRef}
+          placement="bottom"
+          align="start"
+          offset={4}
+          width={188}
+          estimatedHeight={68}
+          zIndex={9999}
+          className="mc-dropdown-menu mc-wf-mini-cap-menu"
+          ariaLabel="极简截题方式"
+          trapFocus
+          autoFocus
+          onClose={() => setMiniCaptureMenuOpen(false)}
+        >
+          <button
+            type="button"
+            className="mc-dropdown-item"
+            disabled={!ready || batch?.busy || isStreaming}
+            onClick={() => { setMiniCaptureMenuOpen(false); onCapture?.('region'); }}
+          >
+            <IconScan size={12} />
+            <span style={{ flex: 1, whiteSpace: 'nowrap' }}>框选截题</span>
+            <span className="mc-wf-mini-kbd">{formatWrittenKeyLabel(settings?.capture?.hotkeyRegion) || '未绑'}</span>
+          </button>
+          <button
+            type="button"
+            className="mc-dropdown-item"
+            disabled={!ready || batch?.busy || isStreaming}
+            onClick={() => { setMiniCaptureMenuOpen(false); onCapture?.('full'); }}
+          >
+            <IconCamera size={12} />
+            <span style={{ flex: 1, whiteSpace: 'nowrap' }}>全屏截题</span>
+            <span className="mc-wf-mini-kbd">{formatWrittenKeyLabel(settings?.ui?.hotkeyShot) || '未绑'}</span>
+          </button>
+        </AnchoredPopover>
+
         {shortcutModalOpen && (
           <WorkbenchShortcutsModal
             settings={settings}
@@ -706,28 +1099,10 @@ export function WrittenCompactView({
     <>
       <section
         ref={shellRef}
-        className={`mc-wf-shell${effectiveHoverInside ? ' is-hover-in' : ''}${shouldCollapseChrome ? ' is-chrome-collapsed' : ''}${windowState?.maximized ? ' is-maximized' : ''}`}
+        className={`mc-wf-shell${effectiveHoverInside ? ' is-hover-in' : ''}${shouldCollapseChrome ? ' is-chrome-collapsed' : ''}${isZeroBg ? ' is-zero-bg' : ''}${windowState?.maximized ? ' is-maximized' : ''}`}
         style={shellStyle}
         aria-label="笔试助手浮窗"
-        onPointerEnter={() => {
-          shellRef.current?.classList.remove('is-chrome-collapsed');
-          setLocalHoverInside(true);
-          if (!hoverInside) void window.mc?.setHoverTracking?.(true)?.catch?.(() => {});
-        }}
-        onMouseEnter={() => {
-          shellRef.current?.classList.remove('is-chrome-collapsed');
-          setLocalHoverInside(true);
-          if (!hoverInside) void window.mc?.setHoverTracking?.(true)?.catch?.(() => {});
-        }}
-        onPointerMove={() => {
-          shellRef.current?.classList.remove('is-chrome-collapsed');
-          if (!localHoverInside) setLocalHoverInside(true);
-        }}
-        onPointerDownCapture={() => {
-          shellRef.current?.classList.remove('is-chrome-collapsed');
-          if (!localHoverInside) setLocalHoverInside(true);
-        }}
-        onMouseLeave={() => setLocalHoverInside(false)}
+        {...shellHoverHandlers}
       >
         {/* 1. TOP CHROME (SuiSi style, JS pointer drag, auto-collapses when enabled) */}
         <header className="mc-wf-topbar" data-interactive="true" onPointerDown={handleTopbarPointerDown}>
@@ -839,7 +1214,7 @@ export function WrittenCompactView({
             <button
               type="button"
               className="mc-icon-btn"
-              title="切换极简选项条（窄窗口大字号只看答案）"
+              title="极简条"
               aria-label="切换极简选项条"
               onClick={() => onToggleMiniMode?.(true)}
             >
@@ -851,8 +1226,8 @@ export function WrittenCompactView({
               type="button"
               className={`mc-icon-btn${alwaysOnTop ? ' is-active' : ''}`}
               title={securityLocked
-                ? '安全模式已锁定窗口置顶（防止不抢焦点浮窗沉底，退出安全模式后可取消）'
-                : (alwaysOnTop ? '窗口已置顶（点击取消）' : '窗口置顶')}
+                ? '安全模式已锁定置顶'
+                : (alwaysOnTop ? '取消置顶' : '窗口置顶')}
               aria-label="窗口置顶"
               aria-pressed={alwaysOnTop}
               aria-disabled={securityLocked || undefined}
@@ -877,7 +1252,7 @@ export function WrittenCompactView({
               ref={gearBtnRef}
               type="button"
               className={`mc-icon-btn${gearOpen ? ' is-active' : ''}`}
-              title="笔试浮窗与透明度设置"
+              title="笔试设置"
               aria-label="笔试设置"
               aria-expanded={gearOpen}
               onClick={(e) => {
@@ -892,8 +1267,8 @@ export function WrittenCompactView({
             <button
               type="button"
               className="mc-icon-btn is-danger"
-              title="关闭笔试浮窗并返回主界面"
-              aria-label="关闭笔试浮窗"
+              title="回首页"
+              aria-label="关闭笔试浮窗并返回主界面"
               onClick={onRestore}
             >
               <IconX size={14} />
@@ -970,7 +1345,7 @@ export function WrittenCompactView({
         {/* 3. MAIN CONTENT / READING AREA */}
         <div
           ref={readerRef}
-          className="mc-wf-body"
+          className={`mc-wf-body${questions.length === 0 ? ' is-empty-state' : ''}`}
           data-scrollable="true"
           role="region"
           aria-label="笔试题解内容"
@@ -984,7 +1359,7 @@ export function WrittenCompactView({
                     配置至少一个 OpenAI 兼容多模态视觉接口后，即可静默截屏识题与多轮追问。
                   </div>
                   {onOpenVisionSettings && (
-                    <button type="button" className="mc-btn mc-btn-sm mc-btn-primary" onClick={onOpenVisionSettings}>
+                    <button type="button" className="mc-wf-ghost-btn is-primary" onClick={onOpenVisionSettings}>
                       去配置截图视觉模型 →
                     </button>
                   )}
@@ -998,14 +1373,14 @@ export function WrittenCompactView({
                     {emptyPrompt.text}
                   </div>
                   <div className="mc-wf-empty-actions">
-                    <button type="button" className="mc-btn mc-btn-sm mc-btn-primary" disabled={batch?.busy} onClick={() => onCapture?.('region')}>
+                    <button type="button" className="mc-wf-ghost-btn is-primary" disabled={batch?.busy} onClick={() => onCapture?.('region')}>
                       <IconScan size={13} /> 框选截题
                     </button>
-                    <button type="button" className="mc-btn mc-btn-sm" disabled={batch?.busy} onClick={() => onCapture?.('full')}>
-                      <IconCamera size={13} /> 静默全屏
+                    <button type="button" className="mc-wf-ghost-btn" disabled={batch?.busy} onClick={() => onCapture?.('full')}>
+                      <IconCamera size={13} /> 全屏截题
                     </button>
                     {emptyPrompt.hasUnbound && (
-                      <button type="button" className="mc-btn mc-btn-sm" onClick={() => setShortcutModalOpen(true)}>
+                      <button type="button" className="mc-wf-ghost-btn" onClick={() => setShortcutModalOpen(true)}>
                         设置快捷键
                       </button>
                     )}
@@ -1281,7 +1656,9 @@ export function WrittenCompactView({
                   className="mc-wf-textarea"
                   rows={2}
                   value={draftText}
-                  placeholder={preventFocus || clickThrough ? '点击安全输入追问，支持 Ctrl+V 贴图…' : '继续追问、贴代码报错，或 Ctrl+V 贴图…'}
+                  placeholder={preventFocus || clickThrough
+                    ? (inputFocused ? '临时输入中 · Enter 发送 · Esc 还回焦点' : '点击临时输入追问（不影响原窗口，Esc 退回）')
+                    : '继续追问、贴代码报错，或 Ctrl+V 贴图…'}
                   onMouseDown={() => {
                     if (preventFocus || clickThrough) void window.mc?.requestTempFocus?.(true);
                   }}
@@ -1293,6 +1670,12 @@ export function WrittenCompactView({
                   onPaste={handlePaste}
                   onChange={e => setDraftText(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.currentTarget.blur();
+                      if (preventFocus || clickThrough) void window.mc?.requestTempFocus?.(false);
+                      return;
+                    }
                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
                       handleSubmitFollowup();
@@ -1433,7 +1816,7 @@ export function WrittenCompactView({
           onClick={() => { setShotMenuOpen(false); onCapture?.('full'); }}
         >
           <IconCamera size={13} />
-          <span style={{ flex: 1 }}>静默全屏截题</span>
+          <span style={{ flex: 1 }}>全屏截题</span>
           <span className="mc-kbd">{formatKeyShort(settings?.ui?.hotkeyShot)}</span>
         </button>
         <button
@@ -1563,6 +1946,7 @@ export function WrittenCompactView({
         onSetPreventFocus={onSetPreventFocus}
         onSetAllowCapture={onSetAllowCapture}
         onSetClickThrough={onSetClickThrough}
+        onToggleSecurity={onToggleSecurity}
         onOpenShortcuts={() => setShortcutModalOpen(true)}
         onClose={() => setGearOpen(false)}
       />

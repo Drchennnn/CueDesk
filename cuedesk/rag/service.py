@@ -122,6 +122,31 @@ class VectorIndex:
             return
         if self.client.collection_exists(collection):
             self.client.delete_collection(collection)  # Incomplete derived build from an interrupted run.
+        reusable = {}
+        prev_collection = aliases.get(alias)
+        if prev_collection and prev_collection != collection and self.client.collection_exists(prev_collection):
+            try:
+                prev_report = read_json(self.config["report"])
+            except Exception:
+                prev_report = {}
+            if prev_report.get("model") == self.config["model"] and prev_report.get("dimensions") == self.config["dimensions"]:
+                scroll_offset = None
+                while True:
+                    pts, next_offset = self.client.scroll(
+                        collection_name=prev_collection,
+                        limit=256,
+                        offset=scroll_offset,
+                        with_vectors=True,
+                        with_payload=True,
+                    )
+                    for pt in pts:
+                        p = pt.payload or {}
+                        k = (str(pt.id), p.get("question"), p.get("content_hash"), p.get("segment"))
+                        if isinstance(pt.vector, dict) and "dense" in pt.vector and "sparse" in pt.vector:
+                            reusable[k] = pt.vector
+                    if not next_offset:
+                        break
+                    scroll_offset = next_offset
         self.client.create_collection(
             collection_name=collection,
             vectors_config={"dense": models.VectorParams(size=self.config["dimensions"], distance=models.Distance.COSINE)},
@@ -129,11 +154,25 @@ class VectorIndex:
         )
         started = time.perf_counter()
         tokens = 0
+        reused_records, to_embed = [], []
+        for record in records:
+            p = record[2]
+            k = (record[0], p.get("question"), p.get("content_hash"), p.get("segment"))
+            if k in reusable:
+                reused_records.append((record[0], reusable[k], record[2]))
+            else:
+                to_embed.append(record)
+        for offset in range(0, len(reused_records), 100):
+            chunk = reused_records[offset:offset + 100]
+            self.client.upsert(collection_name=collection, wait=True, points=[
+                models.PointStruct(id=pid, vector=vec, payload=payload)
+                for pid, vec, payload in chunk
+            ])
         # Cache batches on disk so a retry or rate-limit interruption avoids rebilling completed work.
         cache = Path(self.config["embedding_cache"]) / digest
         cache.mkdir(parents=True, exist_ok=True)
-        for offset in range(0, len(records), 10):
-            batch = records[offset:offset + 10]
+        for offset in range(0, len(to_embed), 10):
+            batch = to_embed[offset:offset + 10]
             file = cache / f"{offset:05d}.json"
             if file.exists():
                 saved = read_json(file)
@@ -147,7 +186,7 @@ class VectorIndex:
                 for record, item in zip(batch, items)
             ])
             if offset % 100 == 0:
-                print(json.dumps({"indexed": min(offset + 10, len(records)), "total": len(records)}), flush=True)
+                print(json.dumps({"indexed": len(reused_records) + min(offset + 10, len(to_embed)), "total": len(records)}), flush=True)
         if self.client.count(collection).count != len(records):
             raise ValueError("Qdrant point count mismatch")
         changes = []
@@ -159,7 +198,8 @@ class VectorIndex:
             "snapshot_sha256": self.snapshot["snapshot_sha256"], "model": self.config["model"],
             "dimensions": self.config["dimensions"], "entries": len(self.snapshot["entries"]),
             "native_chunks": sum(len(e["chunks"]) for e in self.snapshot["entries"]),
-            "points": len(records), "embedding_tokens": tokens,
+            "points": len(records), "reused_points": len(reused_records), "embedded_points": len(to_embed),
+            "embedding_tokens": tokens,
             "seconds": round(time.perf_counter() - started, 2), "collection": collection,
             "max_embedding_utf8_bytes": max(len(r[1].encode("utf-8")) for r in records),
         }

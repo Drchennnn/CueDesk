@@ -162,6 +162,11 @@ function App() {
   const [homeTab, setHomeTab] = useState('interview'); // Lifted so returning from written compact restores tab (M12)
   const [settingsTab, setSettingsTab] = useState('models');
   const [settingsFocus, setSettingsFocus] = useState(null); // { section, seq } for M13/M14/M21 deep-links
+  const [appVersionInfo, setAppVersionInfo] = useState(null);
+  const [updateInfo, setUpdateInfo] = useState(null);
+  const [updateProgress, setUpdateProgress] = useState(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const updateBootCheckedRef = useRef(false);
   const windowStateRef = useRef(null);
   windowStateRef.current = windowState;
   const [asr, setAsr] = useState({ phase: 'loading', workerState: 'loading' });
@@ -473,7 +478,9 @@ function App() {
     const imgs = Array.isArray(prevAtt?.images) ? prevAtt.images : [];
     const requestId = createId('shot');
     const wDispatch = resolveWrittenDispatchConfig();
-    const history = wDispatch.writtenMode === 'followup'
+    const effectiveMode = q.isFollowup ? 'followup' : wDispatch.writtenMode;
+    const effectiveSimultaneous = q.isFollowup ? false : wDispatch.simultaneousAnswers;
+    const history = effectiveMode === 'followup'
       ? buildWrittenHistory(cur, { excludeQuestionId: questionId, maxTurns: 6, maxImages: 4 })
       : [];
     patchSessionById(cur.id, (s) => regenerateQuestion(s, questionId, { requestId, images: imgs }));
@@ -483,8 +490,8 @@ function App() {
       imageDataUrls: imgs.length ? imgs : undefined,
       textOnly: imgs.length === 0,
       scene: 'written',
-      writtenMode: wDispatch.writtenMode,
-      simultaneousAnswers: wDispatch.simultaneousAnswers,
+      writtenMode: effectiveMode,
+      simultaneousAnswers: effectiveSimultaneous,
       endpointId: wDispatch.endpointId,
       writtenPrompt: wDispatch.writtenPrompt,
       history,
@@ -521,8 +528,10 @@ function App() {
       window.mc.getInterviewLibrary().catch(() => null),
       window.mc.getWorkbenchPrefs().catch(() => null),
       window.mc.getWindowState().catch(() => null),
-      window.mc.getRecordingStatus?.().catch(() => null)
-    ]).then(([s, rawSessions, tpls, lib, prefs, winSt, recSt]) => {
+      window.mc.getRecordingStatus?.().catch(() => null),
+      window.mc.getVersionInfo?.().catch(() => null),
+      window.mc.getUpdateState?.().catch(() => null)
+    ]).then(([s, rawSessions, tpls, lib, prefs, winSt, recSt, verInfo, updSt]) => {
       if (!alive) return;
       setSettings(s);
       const migrated = migrateSessionsFile(rawSessions);
@@ -532,6 +541,10 @@ function App() {
       setWorkbenchPrefs(prefs);
       setWindowState(winSt);
       if (recSt) setRecordingState(recSt);
+      if (verInfo) setAppVersionInfo(verInfo);
+      else if (updSt?.versionInfo) setAppVersionInfo(updSt.versionInfo);
+      if (updSt?.checkResult) setUpdateInfo(updSt.checkResult);
+      if (updSt?.progress) setUpdateProgress(updSt.progress);
       loadedRef.current = true;
     }).catch(() => {});
 
@@ -542,6 +555,7 @@ function App() {
     const offPrefs = window.mc.onWorkbenchPrefsState?.((p) => setWorkbenchPrefs(p));
     const offHover = window.mc.onHoverState?.(({ inside }) => setHoverInside(Boolean(inside)));
     const offRec = window.mc.onRecordingState?.((st) => setRecordingState(st));
+    const offUpdater = window.mc.onUpdaterProgress?.((p) => { setUpdateProgress(p); });
     const onLibEvt = () => { void window.mc.getInterviewLibrary().then(setLibrary).catch(() => {}); };
     window.addEventListener('mc-library-updated', onLibEvt);
 
@@ -681,6 +695,7 @@ function App() {
       offPrefs?.();
       offHover?.();
       offRec?.();
+      offUpdater?.();
       offAsr?.();
       offLlm?.();
       offShot?.();
@@ -689,6 +704,44 @@ function App() {
       window.removeEventListener('mc-library-updated', onLibEvt);
     };
   }, [batchController, enqueueMemoUpdate, handleAskText, handleReviseAutoQuestion, patchSessionById]);
+
+  useEffect(() => {
+    if (!workbenchPrefs || !loadedRef.current || updateBootCheckedRef.current) return;
+    updateBootCheckedRef.current = true;
+    if (workbenchPrefs.autoCheckUpdates === false) return;
+    const timer = setTimeout(() => {
+      void window.mc?.checkForUpdates?.().then((res) => { if (res) setUpdateInfo(res); }).catch(() => {});
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [workbenchPrefs]);
+
+  const handleCheckUpdate = useCallback(async () => {
+    if (!window.mc?.checkForUpdates) return null;
+    setCheckingUpdate(true);
+    try {
+      const res = await window.mc.checkForUpdates();
+      if (res) setUpdateInfo(res);
+      return res;
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  const handleDownloadUpdate = useCallback(async () => {
+    if (!window.mc?.downloadUpdate) return null;
+    return window.mc.downloadUpdate();
+  }, []);
+
+  const handleApplyUpdate = useCallback(async () => {
+    if (!window.mc?.applyUpdate) return null;
+    return window.mc.applyUpdate();
+  }, []);
+
+  const handleOpenUpdates = useCallback(() => {
+    setSettingsTab('general');
+    setSettingsFocus({ section: 'updates', seq: Date.now() });
+    void actionsRef.current.navigateWithFlush?.('settings', 'general');
+  }, []);
 
   // Install global SuiSi-style custom tooltip & native tooltip privacy guard
   useEffect(() => installGlobalTooltip(document), []);
@@ -1196,6 +1249,7 @@ function App() {
         onSetPreventFocus={(on) => window.mc.setPreventFocus(on).then(setWindowState)}
         onSetAllowCapture={(allow) => window.mc.setAllowCapture(allow).then(async (st) => { setWindowState(st); setSettings(await window.mc.getSettings()); })}
         onSetClickThrough={(on) => window.mc.setClickThrough(on).then(setWindowState)}
+        onToggleSecurity={(next) => handleToggleSecurity(next)}
         onToggleMiniMode={(nextMini) => void handleToggleWrittenMini(nextMini)}
         onSettingsUpdated={setSettings}
         onOpenFullSettings={() => {
@@ -1261,6 +1315,7 @@ function App() {
         onSetPreventFocus={(on) => window.mc.setPreventFocus(on).then(setWindowState)}
         onSetAllowCapture={(allow) => window.mc.setAllowCapture(allow).then(async (st) => { setWindowState(st); setSettings(await window.mc.getSettings()); })}
         onSetClickThrough={(on) => window.mc.setClickThrough(on).then(setWindowState)}
+        onToggleSecurity={(next) => handleToggleSecurity(next)}
         onSaveProgressSync={handleSaveProgressSync}
         onEndSessionSave={handleEndSessionSave}
         onEndSessionDiscard={handleEndSessionDiscard}
@@ -1282,6 +1337,9 @@ function App() {
         library={library}
         windowState={windowState}
         activeSession={activeSession}
+        appVersionInfo={appVersionInfo}
+        updateInfo={updateInfo}
+        onOpenUpdates={handleOpenUpdates}
         onResumeWorkbench={() => navigateWithFlush('workbench')}
         onToggleSecurity={(next) => void handleToggleSecurity(next)}
         onOpenHealth={() => setModal('health')}
@@ -1368,6 +1426,13 @@ function App() {
               workbenchPrefs={workbenchPrefs}
               windowState={windowState}
               activeSession={activeSession}
+              appVersionInfo={appVersionInfo}
+              updateInfo={updateInfo}
+              updateProgress={updateProgress}
+              checkingUpdate={checkingUpdate}
+              onCheckUpdate={handleCheckUpdate}
+              onDownloadUpdate={handleDownloadUpdate}
+              onApplyUpdate={handleApplyUpdate}
               onSaved={setSettings}
               onUpdateWorkbenchPrefs={handleUpdateWorkbenchPrefs}
               onToggleSecurity={(next) => void handleToggleSecurity(next)}

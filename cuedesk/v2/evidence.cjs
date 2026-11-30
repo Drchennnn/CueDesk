@@ -1,4 +1,16 @@
 'use strict';
+function buildConditionalFallback(policy={},en=false){
+ if(en){
+  if(policy.behavioral){
+   return 'If I encountered a situation like this, I would organize my response around STAR: first clarify the shared goal and constraints behind the disagreement, break the issue into verifiable facts, propose a low-risk pilot or concrete tradeoff to move forward together, and review measurable impact afterwards.';
+  }
+  return 'In general, I would clarify the core requirements and constraints first, compare the practical options on reliability and cost, validate the chosen approach with a minimal test, and monitor key metrics with a clear fallback path.';
+ }
+ if(policy.behavioral){
+  return '如果遇到这类情况，我会按 STAR 的通用思路处理：先与相关方对齐共同目标和约束条件，把分歧或难点拆成可验证的事实依据；接着提出兼顾成本与节奏的可落地折中方案或小范围试点，明确分工与节点推进达成一致；最后复盘量化结果与沉淀协同机制。';
+ }
+ return '如果只谈一般思路，我会先梳理当前问题的核心约束、输入输出边界与关键指标，拆解主要风险并优先采用可验证的低成本方案做小范围验证，确认可行后再补齐异常兜底、监控观测与复盘总结，确保方案稳定可落地。';
+}
 function parseAnswer(raw,evidence=[],final=false,policy={}){
  const valid=new Map(evidence.map(e=>[e.evidence_id,e])),refs=[],invalid=[],claims=[],unknown=[...(policy.requiredUnknown||[])],notes=[];let oral='',cursor=0;
  while(cursor<raw.length){const begin=raw.indexOf('[',cursor);if(begin<0){oral+=raw.slice(cursor);break;}oral+=raw.slice(cursor,begin);
@@ -68,7 +80,10 @@ function parseAnswer(raw,evidence=[],final=false,policy={}){
   if(final&&(policy.absenceUnknown||policy.suggestionOnly))oral=oral.replace(/[，；]+\s*$/,en?'.':'。').trim();
   if(policy.suggestionOnly){
    notes.push('口述为一般参考思路，不代表本人已发生的经历。');
-   if(oral.trim()){
+   const refusalOnly=/(?:缺少|没有|未找到).{0,18}(?:个人经历|可用事实|可用证据|相关经历|具体事例)|(?:无法|不能)(?:代表|替你|为您|为你)?(?:编造|虚构|回答|作答)|建议您?(?:先)?补充.{0,12}(?:经历|事实)|cannot\s+(?:invent|fabricate|answer\s+without)/i.test(oral)&&!/(?:如果|假设|我会|STAR|情境|任务|行动|结果|In general|If I)/i.test(oral);
+   if(final&&(!oral.trim()||(refusalOnly&&oral.trim().length<240))){
+    oral=buildConditionalFallback(policy,en);
+   }else if(oral.trim()){
     if(en){if(!/^\s*(?:if\b|in\s+general\b|generally\b|hypothetically\b|my\s+understanding\b|i\s+would\b|i'd\b)/i.test(oral))oral='In general, '+oral;}
     else if(!/^\s*(如果|假设|一般|我的理解|我会)/.test(oral))oral='如果只谈一般思路，'+oral;
    }

@@ -29,6 +29,9 @@ export function AppShell({
   library,
   windowState,
   activeSession,
+  appVersionInfo = null,
+  updateInfo = null,
+  onOpenUpdates,
   onResumeWorkbench,
   onToggleSecurity,
   onOpenHealth,
@@ -41,6 +44,8 @@ export function AppShell({
   const health = computeServiceHealth(settings, asr, library);
   const summary = health.taskSummary;
   const securityOn = Boolean(windowState?.securityMode?.enabled);
+  const securityInBackground = Boolean(windowState?.sessionSecurityInBackground);
+  const securityActiveOnPage = securityOn && !securityInBackground;
   const maximized = Boolean(windowState?.maximized);
   const draggingRef = useRef(false);
 
@@ -91,6 +96,26 @@ export function AppShell({
         <div className="mc-shell-brand">
           <img className="mc-brand-mark" src={appIconUrl} alt="" draggable={false} />
           <span>CueDesk</span>
+          {appVersionInfo?.version && (
+            <button
+              type="button"
+              className="mc-version-tag"
+              title="查看版本与软件更新"
+              onClick={() => onOpenUpdates?.()}
+            >
+              v{appVersionInfo.version}
+            </button>
+          )}
+          {updateInfo?.status === 'update-available' && updateInfo.latestVersion && (
+            <button
+              type="button"
+              className="mc-update-pill"
+              title={`发现新版本 v${updateInfo.latestVersion}，点击查看更新`}
+              onClick={() => onOpenUpdates?.()}
+            >
+              发现 v{updateInfo.latestVersion}
+            </button>
+          )}
           {activeSession && (
             <button
               type="button"
@@ -161,12 +186,16 @@ export function AppShell({
 
           <div className="mc-sidebar-footer">
             <div
-              className={`mc-security-pill${securityOn ? ' is-active' : ''}`}
-              title={securityOn ? '安全模式已开启：防截屏 · 不抢焦点 · 隐藏任务栏与托盘（Ctrl+B 显隐）' : '开启安全模式：防截屏、不抢焦点并隐藏任务栏与托盘（Ctrl+B 显隐）'}
+              className={`mc-security-pill${securityActiveOnPage ? ' is-active' : (securityInBackground ? ' is-session-bg' : '')}`}
+              title={securityInBackground
+                ? '本场面试已开启单次安全保护；当前首页默认可截图，返回面试后恢复防截屏保护'
+                : securityOn
+                  ? '安全模式已开启：防截屏 · 不抢焦点 · 隐藏任务栏与托盘（Ctrl+B 显隐）'
+                  : '开启安全模式：防截屏、不抢焦点并隐藏任务栏与托盘（Ctrl+B 显隐）'}
             >
               <span className="mc-security-pill-label">
                 <IconShield size={14} />
-                <span className="mc-hide-narrow">安全模式</span>
+                <span className="mc-hide-narrow">{securityInBackground ? '本场保护中' : '安全模式'}</span>
               </span>
               <Switch
                 checked={securityOn}

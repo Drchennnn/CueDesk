@@ -31,8 +31,9 @@ iu = importlib.util.module_from_spec(spec_iu)
 spec_iu.loader.exec_module(iu)
 
 APP_NAME = "CueDesk"
-APP_VERSION = "1.0.1"
-RELEASE_DATE = "2026-11-28"
+APP_VERSION = "1.0.2"
+RELEASE_DATE = "2026-11-30"
+APP_REPO = "Drchennnn/CueDesk"
 
 MAIN = "out/main/index.js"
 ASR_WORKER = "out/main/asrWorker.js"
@@ -237,6 +238,12 @@ def main() -> None:
         help="Compiled renderer CSS bundle",
     )
     parser.add_argument("--no-zip", action="store_true", help="Skip creating companion .zip archive")
+    parser.add_argument("--zip-path", type=Path, default=None, help="Explicit output .zip archive path")
+    parser.add_argument(
+        "--preserve-data",
+        action="store_true",
+        help="When overwriting an existing output directory, preserve its existing data/ folder untouched",
+    )
     parser.add_argument(
         "--overwrite",
         action="store_true",
@@ -251,13 +258,33 @@ def main() -> None:
 
     baseline = args.baseline.resolve()
     destination = args.output.resolve()
-    archive = destination.parent / f"{destination.name}.zip"
+    archive = args.zip_path.resolve() if args.zip_path else (destination.parent / f"{destination.name}.zip")
+    archive_sha = Path(f"{archive}.sha256")
+    preserved_data: Path | None = None
 
     if destination == baseline:
         raise ValueError(f"Refusing to overwrite read-only baseline directory: {baseline}")
     if destination.exists():
         if not args.overwrite:
             raise ValueError(f"Output directory already exists: {destination}")
+        if args.preserve_data and (destination / "data").exists():
+            if sys.platform == "win32":
+                proc_check = subprocess.run(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-Command",
+                        f"Get-Process CueDesk -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith('{str(destination)}', [System.StringComparison]::OrdinalIgnoreCase) }} | Select-Object -ExpandProperty Id",
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                if proc_check.stdout.strip():
+                    raise RuntimeError(f"CueDesk is still running inside {destination} (PIDs: {proc_check.stdout.strip()}); close it before updating")
+            preserved_data = destination.parent / f".preserve-data-{destination.name}"
+            if preserved_data.exists():
+                shutil.rmtree(preserved_data)
+            shutil.move(str(destination / "data"), str(preserved_data))
         locked_files: list[Path] = []
         def _on_rm_error(func, failed_path, exc_info):
             err = exc_info[1]
@@ -278,6 +305,8 @@ def main() -> None:
         if not args.overwrite:
             raise ValueError(f"Output zip already exists: {archive}")
         archive.unlink()
+    if not args.no_zip and archive_sha.exists() and args.overwrite:
+        archive_sha.unlink()
 
     baseline_asar = baseline / "app/resources/app.asar"
     digest = sha256_file(baseline_asar)
@@ -364,6 +393,7 @@ def main() -> None:
             "name": APP_NAME,
             "version": APP_VERSION,
             "release_date": RELEASE_DATE,
+            "repo": APP_REPO,
             "upstream_version": "MeetingCopilot 0.2.0-beta.1",
             "baseline_asar_sha256": digest,
             "verification": status,
@@ -377,6 +407,7 @@ def main() -> None:
         **status,
     }
     if not args.no_zip:
+        archive.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as out:
             for file in sorted(destination.rglob("*")):
                 if file.is_file():
@@ -386,8 +417,17 @@ def main() -> None:
             zipped_asar = zf.read(f"{destination.name}/app/resources/app.asar")
             if hashlib.sha256(zipped_asar).hexdigest() != status["asar_sha256"]:
                 raise ValueError("Zipped ASAR hash mismatch")
+        zip_sha = sha256_file(archive)
+        archive_sha.write_text(f"{zip_sha}  {archive.name}\n", encoding="utf-8")
         result["zip"] = str(archive)
         result["zip_bytes"] = archive.stat().st_size
+        result["zip_sha256"] = zip_sha
+
+    if preserved_data is not None and preserved_data.exists():
+        if (destination / "data").exists():
+            shutil.rmtree(destination / "data")
+        shutil.move(str(preserved_data), str(destination / "data"))
+        result["data_preserved"] = True
 
     print(json.dumps(result, ensure_ascii=False))
 

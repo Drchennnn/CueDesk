@@ -103,12 +103,34 @@ function createWinNativeHelper({ helperPath = '', platform = process.platform, e
     });
   }
 
+  function getForegroundHwnd() {
+    const res = invokeSync(['--win-get-foreground'], 1200);
+    if (!res || !res.ok || !res.hwnd) return null;
+    const n = Number(res.hwnd);
+    return Number.isFinite(n) && n > 0 ? String(Math.trunc(n)) : null;
+  }
+
+  function restoreForeground(win, targetHwnd) {
+    if (!targetHwnd) return { ok: false, restored: false, reason: 'missing_target' };
+    const selfHwnd = readWin32HwndString(win) || '0';
+    return invokeSync(['--win-restore-foreground', selfHwnd, String(targetHwnd)], 1200);
+  }
+
+  function hideTaskbarTab(win) {
+    const selfHwnd = readWin32HwndString(win);
+    if (!selfHwnd) return { ok: false, hidden: false, reason: 'no_hwnd' };
+    return invokeSync(['--win-hide-taskbar', selfHwnd], 1200);
+  }
+
   return {
     isAvailable,
     readWin32HwndString,
     ensureRenderVisible,
     getPhysicalRect,
-    setPhysicalRect
+    setPhysicalRect,
+    getForegroundHwnd,
+    restoreForeground,
+    hideTaskbarTab
   };
 }
 

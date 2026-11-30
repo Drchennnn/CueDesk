@@ -159,8 +159,15 @@ function KnowledgeBrowserPanel({ library, preventFocus, onOpenSettings }) {
             value={search}
             onChange={e => setSearch(e.target.value)}
             onMouseDown={() => { if (preventFocus) void window.mc?.requestTempFocus?.(true); }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.currentTarget.blur();
+                if (preventFocus) void window.mc?.requestTempFocus?.(false);
+              }
+            }}
             onBlur={() => { if (preventFocus) void window.mc?.requestTempFocus?.(false); }}
-            placeholder={`搜索本地资料 (${docs.length} 份)…`}
+            placeholder={preventFocus ? `点击临时搜索本地资料 (${docs.length} 份 · Esc 退回)…` : `搜索本地资料 (${docs.length} 份)…`}
             aria-label="搜索本地知识库文档"
           />
           {search && (
@@ -275,7 +282,7 @@ export function ThirdPane({
   const targetLangLabel = TARGET_LANGS.find(l => l.id === targetLang)?.label || '简体中文';
 
   return (
-    <aside className="mc-wb-pane" style={{ background: 'rgba(var(--wb-bg-rgb), 0.94)' }} aria-label="辅助工具栏">
+    <aside className="mc-wb-pane mc-wb-side-pane" style={{ background: 'rgba(var(--wb-bg-rgb), calc(var(--wb-bg-alpha, 0.82) * 0.92))' }} aria-label="辅助工具栏">
       {/* SuiSi Multi-Tab Header with + New Tab Launcher */}
       <div className="mc-wb-pane-header" style={{ padding: '0 6px', gap: 4 }} data-interactive="true">
         <div style={{ display: 'flex', alignItems: 'center', gap: 3, minWidth: 0, flex: 1, overflowX: 'auto', scrollbarWidth: 'none' }}>
@@ -330,7 +337,7 @@ export function ThirdPane({
 
       {/* NEW TAB TOOL LAUNCHER (SuiSi style) */}
       {activeTab === 'launcher' && (
-        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }} data-scrollable="true">
+        <div className="mc-wb-ctrl-layer" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }} data-scrollable="true">
           <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)' }}>选择要打开的辅助工具</div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 8 }}>
             {TOOL_CATALOG.map(({ id, label, desc, icon: Icon }) => (
@@ -345,8 +352,8 @@ export function ThirdPane({
                   gap: 10,
                   padding: '10px 12px',
                   borderRadius: 10,
-                  border: '1px solid var(--border)',
-                  background: 'var(--bg-surface)',
+                  border: '1px solid rgba(var(--wb-border-rgb, 15, 23, 42), calc(0.04 + var(--wb-bg-alpha, 0.82) * 0.14))',
+                  background: 'rgba(var(--wb-subtle-rgb), calc(var(--wb-bg-alpha, 0.82) * 0.56))',
                   textAlign: 'left',
                   transition: 'background 120ms ease, border-color 120ms ease'
                 }}
@@ -379,7 +386,7 @@ export function ThirdPane({
       {/* EVIDENCE TAB */}
       {activeTab === 'evidence' && (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-          <div style={{ padding: '6px 10px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }} data-interactive="true">
+          <div className="mc-wb-ctrl-layer" style={{ padding: '6px 10px', borderBottom: '1px solid rgba(var(--wb-border-rgb, 15, 23, 42), calc(0.04 + var(--wb-bg-alpha, 0.82) * 0.16))', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }} data-interactive="true">
             <span className="mc-field-hint" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {targetQuestion ? `#${targetQuestion.ordinal} ${targetQuestion.prompt}` : '暂无选中问题'}
             </span>
@@ -399,7 +406,7 @@ export function ThirdPane({
             {targetAttempt ? (
               <EvidencePanel attempt={targetAttempt} inline />
             ) : (
-              <div className="mc-field-hint">选择左侧问题以查看本地资料库引用依据与原文定位。</div>
+              <div className="mc-field-hint mc-wb-ctrl-layer">选择左侧问题以查看本地资料库引用依据与原文定位。</div>
             )}
           </div>
         </div>
@@ -408,7 +415,7 @@ export function ThirdPane({
       {/* LIVE TRANSCRIPT TAB */}
       {activeTab === 'transcript' && (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
-          <div style={{ padding: '5px 10px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} data-interactive="true">
+          <div className="mc-wb-ctrl-layer" style={{ padding: '5px 10px', borderBottom: '1px solid rgba(var(--wb-border-rgb, 15, 23, 42), calc(0.04 + var(--wb-bg-alpha, 0.82) * 0.16))', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} data-interactive="true">
             <span className="mc-field-hint">划选任意片段可快速提问</span>
             <button type="button" className="mc-btn mc-btn-ghost mc-btn-sm" style={{ height: 22 }} onClick={onClearTranscript} title="清空转写">
               <IconTrash size={12} /> 清空
@@ -425,7 +432,7 @@ export function ThirdPane({
             onMouseUp={handleMouseUpTranscript}
           >
             {(session?.segments || []).length === 0 && !partials?.them && !partials?.me ? (
-              <div className="mc-field-hint" style={{ textAlign: 'center', marginTop: 24 }}>开启音频采集后，实时语音转写将显示在此处。</div>
+              <div className="mc-field-hint mc-wb-ctrl-layer" style={{ textAlign: 'center', marginTop: 24 }}>开启音频采集后，实时语音转写将显示在此处。</div>
             ) : (
               <>
                 {(session?.segments || []).map((seg) => {
@@ -436,13 +443,15 @@ export function ThirdPane({
                       style={{
                         padding: '8px 10px',
                         borderRadius: 8,
-                        background: isMe ? 'var(--info-bg)' : 'var(--bg-subtle)',
-                        border: '1px solid var(--border)',
+                        background: isMe
+                          ? 'rgba(59, 130, 246, calc(var(--wb-bg-alpha, 0.82) * 0.14))'
+                          : 'rgba(var(--wb-subtle-rgb), calc(var(--wb-bg-alpha, 0.82) * 0.56))',
+                        border: '1px solid rgba(var(--wb-border-rgb, 15, 23, 42), calc(0.03 + var(--wb-bg-alpha, 0.82) * 0.12))',
                         fontSize: 12.5,
                         lineHeight: 1.55
                       }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--text-muted)', marginBottom: 3 }}>
+                      <div className="mc-wb-ctrl-layer" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--text-muted)', marginBottom: 3 }}>
                         <strong>{isMe ? '我' : '对方'}</strong>
                         <div style={{ display: 'flex', gap: 4, alignItems: 'center' }} data-interactive="true">
                           <span>{new Date(seg.endTs).toLocaleTimeString('zh-CN', { hour12: false })}</span>
@@ -462,9 +471,9 @@ export function ThirdPane({
                           )}
                         </div>
                       </div>
-                      <div style={{ userSelect: 'text', overflowWrap: 'anywhere' }}>{seg.text}</div>
+                      <div className="mc-wb-read-layer" style={{ userSelect: 'text', overflowWrap: 'anywhere' }}>{seg.text}</div>
                       {seg.translation && (
-                        <div className="mc-field-hint" style={{ marginTop: 4, borderTop: '1px dashed var(--border)', paddingTop: 4 }}>
+                        <div className="mc-field-hint mc-wb-read-layer" style={{ marginTop: 4, borderTop: '1px dashed rgba(var(--wb-border-rgb, 15, 23, 42), calc(0.04 + var(--wb-bg-alpha, 0.82) * 0.14))', paddingTop: 4 }}>
                           {seg.translation}
                         </div>
                       )}
@@ -473,13 +482,13 @@ export function ThirdPane({
                   );
                 })}
                 {partials?.them && (
-                  <div style={{ padding: '7px 10px', borderRadius: 8, border: '1px dashed var(--border-strong)', fontSize: 12, color: 'var(--text-muted)' }}>
+                  <div className="mc-wb-ctrl-layer" style={{ padding: '7px 10px', borderRadius: 8, border: '1px dashed rgba(var(--wb-border-rgb, 15, 23, 42), calc(var(--wb-bg-alpha, 0.82) * 0.24))', fontSize: 12, color: 'var(--text-muted)' }}>
                     <strong>对方 · 识别中</strong>
                     <div>{partials.them}</div>
                   </div>
                 )}
                 {partials?.me && (
-                  <div style={{ padding: '7px 10px', borderRadius: 8, border: '1px dashed var(--info)', fontSize: 12, color: 'var(--text-muted)' }}>
+                  <div className="mc-wb-ctrl-layer" style={{ padding: '7px 10px', borderRadius: 8, border: '1px dashed rgba(59, 130, 246, calc(var(--wb-bg-alpha, 0.82) * 0.35))', fontSize: 12, color: 'var(--text-muted)' }}>
                     <strong>我 · 识别中</strong>
                     <div>{partials.me}</div>
                   </div>
@@ -510,7 +519,7 @@ export function ThirdPane({
       {/* ANSWER TRANSLATION TAB */}
       {activeTab === 'translate' && (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: 10, gap: 10, overflowY: 'auto' }} data-scrollable="true">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }} data-interactive="true">
+          <div className="mc-wb-ctrl-layer" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }} data-interactive="true">
             <CustomSelect
               className="mc-filter-select"
               style={{ height: 26, fontSize: 11.5, minWidth: 96 }}
@@ -529,11 +538,17 @@ export function ThirdPane({
             </button>
           </div>
           {targetAttempt?.translationError && (
-            <div className="mc-alert mc-alert-err">{targetAttempt.translationError}</div>
+            <div className="mc-alert mc-alert-err mc-wb-ctrl-layer">{targetAttempt.translationError}</div>
           )}
           {targetAttempt?.translation ? (
-            <div className="mc-card">
-              <div className="mc-card-head" style={{ padding: '8px 10px' }} data-interactive="true">
+            <div
+              className="mc-card"
+              style={{
+                background: 'rgba(var(--wb-subtle-rgb), calc(var(--wb-bg-alpha, 0.82) * 0.52))',
+                borderColor: 'rgba(var(--wb-border-rgb, 15, 23, 42), calc(0.04 + var(--wb-bg-alpha, 0.82) * 0.14))'
+              }}
+            >
+              <div className="mc-card-head mc-wb-ctrl-layer" style={{ padding: '8px 10px' }} data-interactive="true">
                 <strong style={{ fontSize: 12 }}>{targetLangLabel}译文</strong>
                 <button
                   type="button"
@@ -549,12 +564,12 @@ export function ThirdPane({
                   {copiedTrans ? <><IconCheck size={11} /> 已复制</> : <><IconCopy size={11} /> 复制</>}
                 </button>
               </div>
-              <div className="mc-card-body" style={{ padding: 10 }}>
+              <div className="mc-card-body mc-wb-read-layer" style={{ padding: 10 }}>
                 <div className="mc-answer-prose" style={{ fontSize: 13, lineHeight: 1.7 }}>{targetAttempt.translation}</div>
               </div>
             </div>
           ) : (
-            <div className="mc-field-hint">
+            <div className="mc-field-hint mc-wb-ctrl-layer">
               {targetQuestion ? `当前问题 #${targetQuestion.ordinal}。` : '等待生成回答后，'}
               选择目标语言并点击「翻译当前回答」，使用已配置的文本大模型翻译并缓存。
             </div>

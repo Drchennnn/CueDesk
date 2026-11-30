@@ -1286,6 +1286,10 @@ def patch_main(raw: bytes) -> bytes:
       assertMainSender(event);
       const next = workbenchPrefs.applyPatch(patch);
       workbenchWindow.syncHoverPolling();
+      if (patch && (Object.prototype.hasOwnProperty.call(patch, "workbenchHideFromCapture") || Object.prototype.hasOwnProperty.call(patch, "writtenHideFromCapture"))) {
+        workbenchWindow.reapplyContentProtection();
+        if (win && !win.isDestroyed()) win.webContents.send("win:state", workbenchWindow.getWindowState());
+      }
       return next;
     });
     electron.ipcMain.handle("win:set-mode", (event, mode) => { assertMainSender(event); return workbenchWindow.setMode(mode); });
@@ -1362,7 +1366,20 @@ def patch_main(raw: bytes) -> bytes:
       });
       if (r.canceled || !r.filePaths[0]) return null;
       return r.filePaths[0];
-    });''',
+    });
+    const { createAppUpdater } = require(path.join(process.resourcesPath, "tools", "app-updater.cjs"));
+    const appUpdater = createAppUpdater({
+      portableRoot: path.resolve(process.resourcesPath, "..", ".."),
+      userDataDir: electron.app.getPath("userData"),
+      currentVersion: typeof electron.app.getVersion === "function" ? electron.app.getVersion() : "1.0.2",
+      onProgress: (p) => { if (win && !win.isDestroyed()) win.webContents.send("updater:progress", p); },
+      quitAndInstall: () => electron.app.quit()
+    });
+    electron.ipcMain.handle("app:get-version-info", (event) => { assertMainSender(event); return appUpdater.getVersionInfo(); });
+    electron.ipcMain.handle("app:get-update-state", (event) => { assertMainSender(event); return appUpdater.getState(); });
+    electron.ipcMain.handle("app:check-update", (event) => { assertMainSender(event); return appUpdater.checkForUpdates(); });
+    electron.ipcMain.handle("app:download-update", (event, opts) => { assertMainSender(event); return appUpdater.downloadUpdate(opts || null); });
+    electron.ipcMain.handle("app:apply-update", (event) => { assertMainSender(event); return appUpdater.applyUpdate(); });''',
         "workbench IPC registration",
     )
 
@@ -1437,6 +1454,10 @@ def patch_main(raw: bytes) -> bytes:
       return captureQuietScreenshot("full", resolved?.rect ?? null);
     });
     electron.ipcMain.handle(IPC.stealthSet, (_e, on) => {
+      if (workbenchWindow?.setAllowCapture) {
+        workbenchWindow.setAllowCapture(!on);
+        return !workbenchWindow.getWindowState().allowCapture;
+      }
       if (workbenchPrefs?.getPublic().securityMode.enabled && !on) {
         throw new Error("安全模式已开启，已强制禁止出现在截图中");
       }
@@ -1783,6 +1804,16 @@ def patch_preload(raw: bytes) -> bytes:
   listModels: (req) => electron.ipcRenderer.invoke("models:list", req),
   testRealtimeTranscribe: (req) => electron.ipcRenderer.invoke("asr:test-transcribe", req),
   checkEyeContactCamera: () => electron.ipcRenderer.invoke("eye-contact:check-camera"),
+  getVersionInfo: () => electron.ipcRenderer.invoke("app:get-version-info"),
+  getUpdateState: () => electron.ipcRenderer.invoke("app:get-update-state"),
+  checkForUpdates: () => electron.ipcRenderer.invoke("app:check-update"),
+  downloadUpdate: (opts) => electron.ipcRenderer.invoke("app:download-update", opts),
+  applyUpdate: () => electron.ipcRenderer.invoke("app:apply-update"),
+  onUpdaterProgress: (cb) => {
+    const listener = (_e, value) => cb(value);
+    electron.ipcRenderer.on("updater:progress", listener);
+    return () => electron.ipcRenderer.removeListener("updater:progress", listener);
+  },
   relaunchApp: () => electron.ipcRenderer.invoke("app:relaunch"),
   hide: () => electron.ipcRenderer.send(IPC.winHide),
   quit: () => electron.ipcRenderer.send(IPC.appQuit)

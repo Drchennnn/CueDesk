@@ -137,6 +137,7 @@ export function WorkbenchView({
   onSetPreventFocus,
   onSetAllowCapture,
   onSetClickThrough,
+  onToggleSecurity,
   onSaveProgressSync,
   onEndSessionSave,
   onEndSessionDiscard,
@@ -432,9 +433,11 @@ export function WorkbenchView({
   const shouldHoverFade = hoverReveal && !effectiveHoverInside;
   const shouldCollapseChrome = autoCollapseChrome && !effectiveHoverInside;
 
-  const b = (workbenchPrefs?.bgOpacity ?? 82) / 100;
-  // SuiSi background synthesis: 1 - (1 - b)^2 keeps translucent surface legible
-  const bgAlpha = Math.max(0, Math.min(1, 1 - (1 - b) * (1 - b)));
+  const rawBgOpacity = workbenchPrefs?.bgOpacity ?? 82;
+  const b = rawBgOpacity / 100;
+  // Match Written Mode linear alpha so low bg% (e.g. 15%) stays genuinely translucent
+  const bgAlpha = Math.max(0, Math.min(1, b));
+  const isZeroBg = rawBgOpacity === 0;
   const chromeOpacity = (workbenchPrefs?.iconTextOpacity ?? 100) / 100;
   const answerOpacity = (workbenchPrefs?.answerTextOpacity ?? 100) / 100;
   const hoverFade = shouldHoverFade ? (workbenchPrefs?.hoverOpacity ?? 8) / 100 : 1;
@@ -667,7 +670,7 @@ export function WorkbenchView({
     <>
       <div
         ref={shellRef}
-        className={`mc-wb-shell${effectiveHoverInside ? ' is-hover-in' : ''}${shouldCollapseChrome ? ' is-chrome-collapsed' : ''}${windowState?.maximized ? ' is-maximized' : ''}`}
+        className={`mc-wb-shell${isZeroBg ? ' is-zero-bg' : ''}${effectiveHoverInside ? ' is-hover-in' : ''}${shouldCollapseChrome ? ' is-chrome-collapsed' : ''}${windowState?.maximized ? ' is-maximized' : ''}`}
         style={shellStyle}
         onPointerEnter={revealChromeSync}
         onMouseEnter={revealChromeSync}
@@ -881,7 +884,7 @@ export function WorkbenchView({
               {leftTab === 'questions' ? (
                 <div className="mc-wb-qlist" data-scrollable="true">
                   {(session?.questions || []).length === 0 ? (
-                    <div className="mc-field-hint" style={{ textAlign: 'center', marginTop: 28, padding: '0 12px' }}>
+                    <div className="mc-field-hint mc-wb-ctrl-layer" style={{ textAlign: 'center', marginTop: 28, padding: '0 12px' }}>
                       {capturing
                         ? '正在监听语音… 识别到面试官提问将自动建题；也可以直接输入或截图提问。'
                         : '点击顶栏音频按钮开始采集，或在下方直接输入问题。'}
@@ -942,7 +945,7 @@ export function WorkbenchView({
                   )}
 
                   {(partials?.them || (session.transcriptionMode === 'auto' && pendingTurnText)) && (
-                    <div style={{ padding: '6px 10px', borderRadius: 8, border: '1px dashed var(--border-strong)', fontSize: 12, color: 'var(--text-muted)' }}>
+                    <div className="mc-wb-ctrl-layer" style={{ padding: '6px 10px', borderRadius: 8, border: '1px dashed rgba(var(--wb-border-rgb, 15, 23, 42), calc(var(--wb-bg-alpha, 0.82) * 0.24))', fontSize: 12, color: 'var(--text-muted)' }}>
                       <strong style={{ fontSize: 11 }}>
                         {pendingTurnText ? '正在聚合完整提问…' : '实时识别中…'}
                       </strong>
@@ -953,10 +956,21 @@ export function WorkbenchView({
                   )}
 
                   {session.transcriptionMode === 'manual' && manualDraft?.text && (
-                    <div className="mc-card" style={{ padding: 8, gap: 6, display: 'flex', flexDirection: 'column' }} data-interactive="true">
-                      <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--info)' }}>待发送累计转写</div>
-                      <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>{manualDraft.text}</div>
-                      <div style={{ display: 'flex', gap: 6 }}>
+                    <div
+                      className="mc-card"
+                      style={{
+                        padding: 8,
+                        gap: 6,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        background: 'rgba(var(--wb-subtle-rgb), calc(var(--wb-bg-alpha, 0.82) * 0.56))',
+                        borderColor: 'rgba(var(--wb-border-rgb, 15, 23, 42), calc(var(--wb-bg-alpha, 0.82) * 0.14))'
+                      }}
+                      data-interactive="true"
+                    >
+                      <div className="mc-wb-ctrl-layer" style={{ fontSize: 11, fontWeight: 600, color: 'var(--info)' }}>待发送累计转写</div>
+                      <div className="mc-wb-read-layer" style={{ fontSize: 12.5, lineHeight: 1.5 }}>{manualDraft.text}</div>
+                      <div className="mc-wb-ctrl-layer" style={{ display: 'flex', gap: 6 }}>
                         <button type="button" className="mc-btn mc-btn-sm mc-btn-primary" onClick={onCommitManualDraft}>发送提问</button>
                         <button type="button" className="mc-btn mc-btn-sm" onClick={onClearManualDraft}>清空累计</button>
                       </div>
@@ -972,11 +986,22 @@ export function WorkbenchView({
               ) : (
                 <div className="mc-wb-qlist" data-scrollable="true">
                   {(session?.segments || []).length === 0 ? (
-                    <div className="mc-field-hint" style={{ textAlign: 'center', marginTop: 28 }}>暂无转写片段</div>
+                    <div className="mc-field-hint mc-wb-ctrl-layer" style={{ textAlign: 'center', marginTop: 28 }}>暂无转写片段</div>
                   ) : (
                     session.segments.map(seg => (
-                      <div key={seg.id} style={{ padding: '7px 9px', borderRadius: 8, background: seg.speaker === 'me' ? 'var(--info-bg)' : 'var(--bg-subtle)', fontSize: 12.5 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-muted)', marginBottom: 2 }}>
+                      <div
+                        key={seg.id}
+                        style={{
+                          padding: '7px 9px',
+                          borderRadius: 8,
+                          background: seg.speaker === 'me'
+                            ? 'rgba(59, 130, 246, calc(var(--wb-bg-alpha, 0.82) * 0.14))'
+                            : 'rgba(var(--wb-subtle-rgb), calc(var(--wb-bg-alpha, 0.82) * 0.56))',
+                          border: '1px solid rgba(var(--wb-border-rgb, 15, 23, 42), calc(0.03 + var(--wb-bg-alpha, 0.82) * 0.1))',
+                          fontSize: 12.5
+                        }}
+                      >
+                        <div className="mc-wb-ctrl-layer" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-muted)', marginBottom: 2 }}>
                           <strong>{seg.speaker === 'me' ? '我' : '对方'}</strong>
                           {seg.speaker !== 'me' && (
                             <button type="button" className="mc-btn mc-btn-sm" data-interactive="true" style={{ height: 19, padding: '0 5px', fontSize: 10.5 }} onClick={() => onAskText(seg.text, [seg.id])}>
@@ -984,7 +1009,7 @@ export function WorkbenchView({
                             </button>
                           )}
                         </div>
-                        <div style={{ userSelect: 'text' }}>{seg.text}</div>
+                        <div className="mc-wb-read-layer" style={{ userSelect: 'text' }}>{seg.text}</div>
                       </div>
                     ))
                   )}
@@ -998,7 +1023,9 @@ export function WorkbenchView({
                     className="mc-composer-input"
                     rows={1}
                     value={draftText}
-                    placeholder={preventFocus || clickThrough ? '点击开始安全输入' : '输入问题…'}
+                    placeholder={preventFocus || clickThrough
+                      ? (inputFocused ? '临时输入中 · Enter 发送 · Esc 还回焦点' : '点击临时输入（不影响原窗口，Esc 退回）')
+                      : '输入问题…'}
                     onMouseDown={() => {
                       if (preventFocus || clickThrough) void window.mc.requestTempFocus(true);
                     }}
@@ -1009,9 +1036,10 @@ export function WorkbenchView({
                     }}
                     onChange={e => setDraftText(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Escape' && (preventFocus || clickThrough)) {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
                         e.currentTarget.blur();
-                        void window.mc.requestTempFocus(false);
+                        if (preventFocus || clickThrough) void window.mc.requestTempFocus(false);
                         return;
                       }
                       if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -1196,21 +1224,23 @@ export function WorkbenchView({
                     {session.questions.map((q) => {
                       const att = getActiveAttempt(q);
                       return (
-                        <article key={q.id} style={{ paddingBottom: 14, borderBottom: '1px solid var(--border)' }}>
-                          <div style={{ fontWeight: 600, fontSize: '0.95em', marginBottom: 6, color: 'var(--text-secondary)' }}>
+                        <article key={q.id} style={{ paddingBottom: 14, borderBottom: '1px solid rgba(var(--wb-border-rgb, 15, 23, 42), calc(0.04 + var(--wb-bg-alpha, 0.82) * 0.16))' }}>
+                          <div className="mc-wb-ctrl-layer" style={{ fontWeight: 600, fontSize: '0.95em', marginBottom: 6, color: 'var(--text-secondary)' }}>
                             #{q.ordinal} {q.prompt}
                           </div>
-                          {renderAnswerBody(q, att)}
+                          <div className="mc-wb-read-layer">
+                            {renderAnswerBody(q, att)}
+                          </div>
                         </article>
                       );
                     })}
                   </div>
                 ) : (
-                  <div className="mc-field-hint" style={{ marginTop: 28, textAlign: 'center' }}>暂无问答内容</div>
+                  <div className="mc-field-hint mc-wb-ctrl-layer" style={{ marginTop: 28, textAlign: 'center' }}>暂无问答内容</div>
                 )
               ) : selectedQuestion ? (
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10, paddingBottom: 8, borderBottom: '1px solid var(--border)' }}>
+                  <div className="mc-wb-ctrl-layer" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10, paddingBottom: 8, borderBottom: '1px solid rgba(var(--wb-border-rgb, 15, 23, 42), calc(0.04 + var(--wb-bg-alpha, 0.82) * 0.16))' }}>
                     <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       #{selectedQuestion.ordinal} {selectedQuestion.prompt}
                     </div>
@@ -1234,17 +1264,19 @@ export function WorkbenchView({
                     </div>
                   </div>
 
-                  {renderAnswerBody(selectedQuestion, activeAttempt)}
+                  <div className="mc-wb-read-layer">
+                    {renderAnswerBody(selectedQuestion, activeAttempt)}
+                  </div>
 
                   {activeAttempt?.unknownFacts?.length > 0 && (
-                    <div className="mc-alert mc-alert-warn" style={{ marginTop: 12, fontSize: 12 }}>
+                    <div className="mc-alert mc-alert-warn mc-wb-ctrl-layer" style={{ marginTop: 12, fontSize: 12 }}>
                       <strong>待本人补充确认：</strong>
                       {activeAttempt.unknownFacts.join('；')}
                     </div>
                   )}
 
                   {(activeAttempt?.evidence?.length > 0 || activeAttempt?.privateNotes?.length > 0) && (
-                    <div style={{ marginTop: 10 }} data-interactive="true">
+                    <div className="mc-wb-ctrl-layer" style={{ marginTop: 10 }} data-interactive="true">
                       <button
                         type="button"
                         className="mc-btn mc-btn-sm"
@@ -1256,7 +1288,7 @@ export function WorkbenchView({
                   )}
                 </div>
               ) : (
-                <div style={{ marginTop: 32, textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }} data-interactive="true">
+                <div className="mc-wb-ctrl-layer" style={{ marginTop: 32, textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }} data-interactive="true">
                   <div className="mc-field-hint">
                     {health.llm.ready
                       ? '手动打字问答已就绪；在左下角输入问题按 Enter，或开启顶栏音频实时听写。'
@@ -1618,6 +1650,7 @@ export function WorkbenchView({
         onSetPreventFocus={onSetPreventFocus}
         onSetAllowCapture={onSetAllowCapture}
         onSetClickThrough={onSetClickThrough}
+        onToggleSecurity={onToggleSecurity}
         onOpenShortcuts={() => setShortcutModalOpen(true)}
         onClose={() => setGearOpen(false)}
       />

@@ -631,6 +631,13 @@ export function SettingsView({
   workbenchPrefs,
   windowState,
   activeSession = null,
+  appVersionInfo = null,
+  updateInfo = null,
+  updateProgress = null,
+  checkingUpdate = false,
+  onCheckUpdate,
+  onDownloadUpdate,
+  onApplyUpdate,
   onSaved,
   onUpdateWorkbenchPrefs,
   onToggleSecurity,
@@ -2101,7 +2108,14 @@ export function SettingsView({
                 <div className="mc-card-head">
                   <div>
                     <h3 className="mc-card-title">安全模式</h3>
-                    <p className="mc-card-desc">开启后防截屏隐藏、工作台不抢焦点并隐藏任务栏与系统托盘（可用 Ctrl+B 显示/隐藏）。</p>
+                    <p className="mc-card-desc">
+                      开启全局安全模式后全窗口防截屏、浮窗不抢焦点并隐藏任务栏与托盘（Ctrl+B 显隐）。
+                      {windowState?.sessionSecurityInBackground
+                        ? ' 当前为「单场保护中」：首页默认可截图，回到进行中面试将自动恢复防截屏。'
+                        : !windowState?.securityMode?.enabled
+                          ? ' 未开启时主界面默认可截图。'
+                          : ''}
+                    </p>
                   </div>
                   <Switch
                     checked={Boolean(windowState?.securityMode?.enabled)}
@@ -2125,6 +2139,38 @@ export function SettingsView({
                     <Switch
                       checked={workbenchPrefs?.securityMode?.hideCursor !== false}
                       onChange={(next) => onSetSecurityPrefs({ hideCursor: next })}
+                    />
+                  </div>
+                </div>
+                <div className="mc-srow mc-srow-compact">
+                  <div>
+                    <div className="mc-srow-label">面试工作台从屏幕捕获中隐藏</div>
+                    <div className="mc-field-hint" style={{ fontSize: 11.5 }}>
+                      {windowState?.securityMode?.enabled ? '已开启 · 由安全模式锁定' : '仅对面试工作台生效，退出回到首页即恢复可截图'}
+                    </div>
+                  </div>
+                  <div className="mc-srow-control is-inline">
+                    <Switch
+                      checked={Boolean(windowState?.securityMode?.enabled || workbenchPrefs?.workbenchHideFromCapture)}
+                      disabled={Boolean(windowState?.securityMode?.enabled)}
+                      onChange={(next) => void onUpdateWorkbenchPrefs?.({ workbenchHideFromCapture: next })}
+                      aria-label="面试工作台从屏幕捕获中隐藏"
+                    />
+                  </div>
+                </div>
+                <div className="mc-srow mc-srow-compact">
+                  <div>
+                    <div className="mc-srow-label">笔试浮窗从屏幕捕获中隐藏</div>
+                    <div className="mc-field-hint" style={{ fontSize: 11.5 }}>
+                      {windowState?.securityMode?.enabled ? '已开启 · 由安全模式锁定' : '仅对笔试模式生效，退出回到首页即恢复可截图'}
+                    </div>
+                  </div>
+                  <div className="mc-srow-control is-inline">
+                    <Switch
+                      checked={Boolean(windowState?.securityMode?.enabled || workbenchPrefs?.writtenHideFromCapture)}
+                      disabled={Boolean(windowState?.securityMode?.enabled)}
+                      onChange={(next) => void onUpdateWorkbenchPrefs?.({ writtenHideFromCapture: next })}
+                      aria-label="笔试浮窗从屏幕捕获中隐藏"
                     />
                   </div>
                 </div>
@@ -2298,6 +2344,106 @@ export function SettingsView({
                     />
                   </div>
                 </div>
+              </section>
+
+              <section id="settings-section-updates" className={`mc-card${highlightedSection === 'updates' ? ' is-highlight-flash' : ''}`}>
+                <div className="mc-card-head">
+                  <div>
+                    <h3 className="mc-card-title">版本与软件更新</h3>
+                    <p className="mc-card-desc">
+                      当前版本：{appVersionInfo?.name || 'CueDesk'} v{appVersionInfo?.version || '1.0.2'}
+                      {appVersionInfo?.releaseDate ? `（${appVersionInfo.releaseDate}）` : ''}
+                      {appVersionInfo?.repo ? ` · GitHub: ${appVersionInfo.repo}` : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="mc-btn mc-btn-sm"
+                    disabled={checkingUpdate || ['downloading', 'verifying', 'extracting', 'applying'].includes(updateProgress?.phase)}
+                    onClick={() => void onCheckUpdate?.()}
+                  >
+                    <IconRefresh size={13} /> {checkingUpdate ? '检查中…' : '检查更新'}
+                  </button>
+                </div>
+                <div className="mc-srow mc-srow-compact">
+                  <div><div className="mc-srow-label">启动时自动检查更新</div></div>
+                  <div className="mc-srow-control is-inline">
+                    <Switch
+                      checked={workbenchPrefs?.autoCheckUpdates !== false}
+                      onChange={v => void onUpdateWorkbenchPrefs?.({ autoCheckUpdates: v })}
+                      aria-label="启动时自动检查更新"
+                    />
+                  </div>
+                </div>
+                {updateInfo && (
+                  <div className="mc-card-body" style={{ borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {updateInfo.status === 'up-to-date' && (
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <span className="mc-badge mc-badge-ok">已是最新版本 (v{updateInfo.currentVersion})</span>
+                        {updateInfo.releaseUrl && (
+                          <button type="button" className="mc-link-subtle" onClick={() => void window.mc?.openExternalUrl?.(updateInfo.releaseUrl)}>
+                            查看 GitHub 发布页
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {updateInfo.status === 'update-available' && (
+                      <>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                          <span className="mc-badge mc-badge-info">发现新版本 v{updateInfo.latestVersion}</span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            {updateProgress?.phase === 'ready' ? (
+                              <button type="button" className="mc-btn mc-btn-sm mc-btn-primary" onClick={() => void onApplyUpdate?.()}>
+                                立即重启并更新（保留 data 数据）
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="mc-btn mc-btn-sm mc-btn-primary"
+                                disabled={!updateInfo.asset?.url || ['downloading', 'verifying', 'extracting', 'applying'].includes(updateProgress?.phase)}
+                                onClick={() => void onDownloadUpdate?.()}
+                              >
+                                {updateProgress?.phase === 'downloading'
+                                  ? `下载中 ${updateProgress.percent || 0}%`
+                                  : updateProgress?.phase === 'verifying'
+                                    ? '校验 SHA-256…'
+                                    : updateProgress?.phase === 'extracting'
+                                      ? '解压准备中…'
+                                      : updateInfo.asset?.url ? '下载并更新' : '仅发布页可用'}
+                              </button>
+                            )}
+                            {updateInfo.releaseUrl && (
+                              <button type="button" className="mc-btn mc-btn-sm" onClick={() => void window.mc?.openExternalUrl?.(updateInfo.releaseUrl)}>
+                                前往发布页
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {['downloading', 'verifying', 'extracting'].includes(updateProgress?.phase) && (
+                          <div className="mc-update-progress" aria-label="下载进度">
+                            <span style={{ width: `${Math.max(4, updateProgress.percent || 0)}%` }} />
+                          </div>
+                        )}
+                        {updateProgress?.phase === 'error' && updateProgress.message && (
+                          <div className="mc-alert mc-alert-err">{updateProgress.message}</div>
+                        )}
+                        {updateInfo.releaseNotes && (
+                          <div className="mc-update-notes">{updateInfo.releaseNotes}</div>
+                        )}
+                      </>
+                    )}
+                    {updateInfo.status === 'error' && (
+                      <div className="mc-alert mc-alert-warn" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <span>{updateInfo.error || '无法连接 GitHub 检查更新'}</span>
+                        {updateInfo.releaseUrl && (
+                          <button type="button" className="mc-btn mc-btn-sm" onClick={() => void window.mc?.openExternalUrl?.(updateInfo.releaseUrl)}>
+                            打开 GitHub Releases
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </section>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, padding: '0 4px' }}>

@@ -89,17 +89,26 @@ export function installGlobalTooltip(doc = document) {
     tip.textContent = text;
     if (!tip.parentNode) doc.body.appendChild(tip);
 
+    // Reset horizontal coordinates before measuring so a previously right-pinned
+    // tooltip never squeezes text into a tall narrow column on narrow floating strips.
+    tip.style.left = '0px';
+    tip.style.top = '0px';
+    tip.style.right = 'auto';
+
     const rect = el.getBoundingClientRect();
     const vw = doc.documentElement.clientWidth || window.innerWidth;
     const vh = doc.documentElement.clientHeight || window.innerHeight;
     const margin = 8;
-    const gap = 8;
+    const gap = 6;
 
     const tipW = tip.offsetWidth;
     const tipH = tip.offsetHeight;
 
-    // Horizontally centered over trigger, clamped safely inside viewport
-    const rawLeft = rect.left + (rect.width - tipW) / 2;
+    // Prefer centered over trigger; when near right edge, expand leftward cleanly inside viewport.
+    let rawLeft = rect.left + (rect.width - tipW) / 2;
+    if (rawLeft + tipW + margin > vw) {
+      rawLeft = rect.right - tipW;
+    }
     const left = Math.max(margin, Math.min(vw - tipW - margin, Math.round(rawLeft)));
 
     // Prefer below trigger (matches SuiSi topbar tooltip); flip above near bottom edge

@@ -70,6 +70,7 @@ const DEFAULT_PREFS = Object.freeze({
   translationTargetLang: 'zh-CN',
   dialogueThinking: false,
   autoSaveOnClose: true,
+  autoCheckUpdates: true,
   recordingDir: '',
   memoryRecallEnabled: true,
   memoryMaxChars: 1600,
@@ -110,6 +111,8 @@ const DEFAULT_PREFS = Object.freeze({
     miniFontSize: 24,
     showModelNames: true
   }),
+  workbenchHideFromCapture: false,
+  writtenHideFromCapture: false,
   homeBounds: null,
   workbenchBounds: null,
   writtenBounds: null,
@@ -255,6 +258,7 @@ function normalizePrefs(raw, base = DEFAULT_PREFS) {
     translationTargetLang: TRANSLATION_LANGUAGES.includes(src.translationTargetLang) ? src.translationTargetLang : (base.translationTargetLang || 'zh-CN'),
     dialogueThinking: typeof src.dialogueThinking === 'boolean' ? src.dialogueThinking : Boolean(base.dialogueThinking),
     autoSaveOnClose: typeof src.autoSaveOnClose === 'boolean' ? src.autoSaveOnClose : base.autoSaveOnClose,
+    autoCheckUpdates: typeof src.autoCheckUpdates === 'boolean' ? src.autoCheckUpdates : (base.autoCheckUpdates !== false),
     recordingDir: src.recordingDir !== undefined ? String(src.recordingDir || '').trim().slice(0, 400) : (base.recordingDir || ''),
     memoryRecallEnabled: typeof src.memoryRecallEnabled === 'boolean' ? src.memoryRecallEnabled : (base.memoryRecallEnabled !== false),
     memoryMaxChars: clampInt(src.memoryMaxChars, 200, 3000, base.memoryMaxChars ?? 1600),
@@ -270,6 +274,8 @@ function normalizePrefs(raw, base = DEFAULT_PREFS) {
       toggleClickThrough: wbHotkeys.toggleClickThrough
     },
     writtenConfig: normalizeWrittenConfig(src.writtenConfig, base.writtenConfig),
+    workbenchHideFromCapture: typeof src.workbenchHideFromCapture === 'boolean' ? src.workbenchHideFromCapture : Boolean(base.workbenchHideFromCapture),
+    writtenHideFromCapture: typeof src.writtenHideFromCapture === 'boolean' ? src.writtenHideFromCapture : Boolean(base.writtenHideFromCapture),
     homeBounds: src.homeBounds === null ? null : (src.homeBounds !== undefined ? normalizeBounds(src.homeBounds) : base.homeBounds),
     workbenchBounds: src.workbenchBounds === null ? null : (src.workbenchBounds !== undefined ? normalizeBounds(src.workbenchBounds) : base.workbenchBounds),
     writtenBounds: src.writtenBounds === null ? null : (src.writtenBounds !== undefined ? normalizeBounds(src.writtenBounds) : base.writtenBounds),
