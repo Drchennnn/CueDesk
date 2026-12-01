@@ -33,5 +33,23 @@ node_modules/
 Local State
 *.part
 *.trtpkg
-MeetingCopilot-V3.2三方实机验收-*.md
+/*.md
+!README.md
+!CHANGELOG.md
+!LICENSE.md
+HANDOFF.md
+CueDesk-*.md
+MeetingCopilot-*.md
+*验收*.md
+*复刻*.md
+*任务单*.md
 验收证据/
+启动CueDesk.cmd
+cuedesk/tools/QuietCapture.exe
+tests/personal-*.test.cjs
+*.zip
+*.sha256
+*.log
+*.wav
+.DS_Store
+Thumbs.db

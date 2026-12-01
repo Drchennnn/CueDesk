@@ -9,8 +9,8 @@ const { Store, atomic, parseFrontmatter } = require('../v2/store.cjs');
 const { createVectorSource } = require('../v2/vector-source.cjs');
 
 const DEFAULTS = {
-  archiveRoot: 'D:\\学习资料\\通用技术原版资料',
-  curationRoot: 'D:\\download\\面试资料\\通用技术知识\\_backup面试问答整理',
+  archiveRoot: process.env.CUEDESK_ARCHIVE_ROOT || path.resolve(process.cwd(), 'data', 'archive'),
+  curationRoot: process.env.CUEDESK_CURATION_ROOT || path.resolve(process.cwd(), 'data', 'curation'),
   libraryConfig: path.resolve(__dirname, '..', '..', 'releases', 'CueDesk', 'data', 'interview-library.json'),
 };
 
@@ -396,7 +396,7 @@ function renderArticleIndexMd(indexObj) {
 
   lines.push('## 外部新增文章（`资料/外部文章/`）', '');
   if (!external.length) {
-    lines.push('_暂无外部新增纯文本文章。后续抓取请写入 `D:\\学习资料\\通用技术原版资料\\资料\\外部文章\\<来源>\\`，再运行 `kb-ingest.cjs scan`。_', '');
+    lines.push('_暂无外部新增纯文本文章。后续抓取请写入 `<archiveRoot>/资料/外部文章/<来源>/`，再运行 `kb-ingest.cjs scan`。_', '');
   } else {
     lines.push('| article_id | 标题 | 来源/作者 | 专题 | 状态 | 新建 / 合并 / 已覆盖条目 | 原文链接 |', '|---|---|---|---|---|---|---|');
     for (const a of external) {
