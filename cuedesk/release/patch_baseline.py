@@ -1371,7 +1371,7 @@ def patch_main(raw: bytes) -> bytes:
     const appUpdater = createAppUpdater({
       portableRoot: path.resolve(process.resourcesPath, "..", ".."),
       userDataDir: electron.app.getPath("userData"),
-      currentVersion: typeof electron.app.getVersion === "function" ? electron.app.getVersion() : "1.0.2",
+      currentVersion: typeof electron.app.getVersion === "function" ? electron.app.getVersion() : "1.0.3",
       onProgress: (p) => { if (win && !win.isDestroyed()) win.webContents.send("updater:progress", p); },
       quitAndInstall: () => electron.app.quit()
     });

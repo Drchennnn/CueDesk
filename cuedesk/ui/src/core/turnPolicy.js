@@ -10,6 +10,8 @@ const BACKCHANNEL = /^(?:(?:好|好的|嗯|嗯嗯|哦|哦哦|行|可以|对|对�
 
 const QUESTION_SIGNAL = /[?？]|^(?:你|你们|请问|能|能否|可以|能不能|怎么|如何|为什么|为啥|啥|什么|哪个|哪些|是否|有没有|是不是|讲|讲讲|聊聊|说说|介绍|解释|描述|举例|对比|区别|设计|实现|写一个|优化|排查|tell me|how |what |why |when |where |which |can you|could you|would you|do you|did you|have you|explain|describe|walk me through|design )|(?:为什么|为何|怎么|如何|区别|原理|优缺点|怎么实现|怎么设计|怎么排查|怎么优化|介绍一下|讲一下|说一下|聊一下|举个例子|吗|呢)[。.!！?？\s]*$/i;
 
+const SUBSTANTIVE_QUESTION_WORD = /(?:什么|怎么|如何|为什么|为何|哪(?:个|些|里|块|种|一)|是否|能否|能不能|可不可以|有没有|多少|多久|是不是|对不对|好不好|区别|原理|优缺点|讲讲|说说|介绍|解释|描述|举例|对比|设计|实现|写一个|优化|排查|pipeline|benchmark|how |what |why |when |where |which |can you|could you|would you|do you|did you|have you|explain|describe|walk me through|design )/i;
+
 const TRAILING_INCOMPLETE = /(?:然后|并且|而且|但是|不过|因为|所以|比如|比如说|比方说|例如|就是|也就是说|或者|或者说|以及|关于|对于|针对|如果|假如|假设|还是|这个|那个|呃|额|嗯|and|but|or|because|so|like|about|regarding|if)[，,、…\s]*$/i;
 
 const TOPIC_SWITCH_SIGNAL = /^(?:(?:好|好的|那|行|嗯|ok|okay)[，,。\s]*)?(?:下一题|下一个问题|换个话题|换一个话题|不聊这个|先不说这个|接下来问|下面问|再来问|那我们来聊|我们换|next question|moving on|another question|let'?s move on)/i;
@@ -34,13 +36,13 @@ export const SEGMENTATION_TIMINGS = Object.freeze({
     revisionCoalesceMs: 160
   }),
   long: Object.freeze({
-    tierAMs: 320,
-    tierBMs: 950,
-    tierCMs: 2000,
-    partialExtendMs: 750,
-    maxHoldMs: 2500,
-    revisionWindowMs: 4200,
-    revisionCoalesceMs: 220
+    tierAMs: 150,
+    tierBMs: 480,
+    tierCMs: 1350,
+    partialExtendMs: 550,
+    maxHoldMs: 2200,
+    revisionWindowMs: 6500,
+    revisionCoalesceMs: 160
   })
 });
 
@@ -80,8 +82,16 @@ export function classifyTurn(text) {
     return { action: 'wait', tier: 'C', reason: '片段过短，等待继续表述' };
   }
   const hasEndQuestion = /[?？]\s*$/.test(t);
-  if (!hasEndQuestion && TRAILING_INCOMPLETE.test(t) && !/[。.!！]\s*$/.test(t)) {
-    return { action: 'wait', tier: 'C', reason: '句尾尚未说完' };
+  const strippedTrailing = t.replace(/[。.!！?？\s]+$/, '');
+  if (TRAILING_INCOMPLETE.test(strippedTrailing) && !SUBSTANTIVE_QUESTION_WORD.test(t) && !/[。.!！]\s*$/.test(t)) {
+    return { action: 'wait', tier: 'C', reason: '句尾尚未说完或过渡引语' };
+  }
+  if (
+    /[?？]/.test(t) &&
+    !SUBSTANTIVE_QUESTION_WORD.test(t) &&
+    (t.length <= 28 || /(?:这(?:个|件)事儿?|一件事|几个问题|问一下|方面|这块|这种|你来这个)[吗呢吧啊。.？?]*$/i.test(t))
+  ) {
+    return { action: 'wait', tier: 'C', reason: '疑为过渡反问或未说完半句' };
   }
   if (QUESTION_SIGNAL.test(t)) {
     return { action: 'answer', tier: 'A', reason: '完整提问或明确指令' };
@@ -548,6 +558,29 @@ export function handleAudioSourceSwitch(state, nextAudioSource, policy = 'clear'
     droppedText: state.text,
     nextState: clearManualDraft(state, { nextAudioSource })
   };
+}
+
+export function shouldCloseRevisionOnMeSpeech({
+  text = '',
+  isPartial = false,
+  echoGuardOn = true,
+  audioSource = 'system',
+  nowTs = Date.now(),
+  lastThemActivityTs = 0,
+  echoResult = null
+} = {}) {
+  const clean = String(text || '').trim();
+  if (!clean || echoResult?.isEcho) return false;
+  if (audioSource === 'system' && echoGuardOn) {
+    const gapMs = lastThemActivityTs ? (nowTs - lastThemActivityTs) : Infinity;
+    if (isPartial) {
+      return clean.length >= 8 && gapMs >= 1400;
+    }
+    if (gapMs <= 900 && clean.length < 12) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**

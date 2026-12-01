@@ -31,7 +31,8 @@ import {
   createTurnAggregator,
   findRetroactiveEchoMeIds,
   handleAudioSourceSwitch,
-  isEchoOfRecentThem
+  isEchoOfRecentThem,
+  shouldCloseRevisionOnMeSpeech
 } from './core/turnPolicy.js';
 import { createAudioController } from './core/audioController.js';
 import { installGlobalTooltip } from './core/globalTooltip.js';
@@ -195,6 +196,7 @@ function App() {
   const e2eSamplesRef = useRef([]);
   const memoChainRef = useRef(new Map());
   const turnAggregatorRef = useRef(null);
+  const lastThemActivityTsRef = useRef(0);
   const focusSeqRef = useRef(0);
   const actionsRef = useRef({});
 
@@ -594,11 +596,21 @@ function App() {
         const cur = sessionsRef.current.find(s => s.id === sid);
         if (cur && cur.transcriptionMode === 'auto') {
           if ((ev.speaker ?? 'them') === 'them') {
+            lastThemActivityTsRef.current = Date.now();
             turnAggregatorRef.current?.onPartial(ev.text);
           } else if (ev.speaker === 'me' && String(ev.text || '').trim().length >= 3) {
+            const nowTs = Date.now();
             const guardOn = cur.audioSource === 'system' && settingsRef.current?.asr?.echoGuard !== false;
-            const echo = guardOn ? isEchoOfRecentThem(ev.text, cur.segments, Date.now()) : { isEcho: false };
-            if (!echo.isEcho) {
+            const echo = guardOn ? isEchoOfRecentThem(ev.text, cur.segments, nowTs) : { isEcho: false };
+            if (shouldCloseRevisionOnMeSpeech({
+              text: ev.text,
+              isPartial: true,
+              echoGuardOn: guardOn,
+              audioSource: cur.audioSource,
+              nowTs,
+              lastThemActivityTs: lastThemActivityTsRef.current,
+              echoResult: echo
+            })) {
               turnAggregatorRef.current?.onMeSpeech();
             }
           }
@@ -645,8 +657,18 @@ function App() {
             });
           });
           if (speaker === 'me') {
-            turnAggregatorRef.current?.onMeSpeech();
+            if (shouldCloseRevisionOnMeSpeech({
+              text: ev.text,
+              isPartial: false,
+              echoGuardOn,
+              audioSource: cur.audioSource,
+              nowTs: Date.now(),
+              lastThemActivityTs: lastThemActivityTsRef.current
+            })) {
+              turnAggregatorRef.current?.onMeSpeech();
+            }
           } else {
+            lastThemActivityTsRef.current = Date.now();
             if (cur.transcriptionMode === 'manual') {
               setManualDraft(prev => appendManualDraft(prev, { id: segId, text: ev.text, endTs: segTs }));
             } else if (cur.transcriptionMode === 'auto') {

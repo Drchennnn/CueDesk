@@ -22,6 +22,20 @@ import {
 } from './SharedWidgets.jsx';
 import { CustomSelect } from './CustomSelect.jsx';
 
+function isLikelyTextOnlyVisionModel(model) {
+  const raw = String(model || '').trim();
+  if (!raw) return false;
+  const m = raw.toLowerCase().replace(/^[^/]+\//, '');
+  if (/(?:vl|vision|omni|multimodal|flash|image)/i.test(m)) return false;
+  return /^(?:deepseek-(?:chat|reasoner|coder|r1|v3|v4-pro)|qwen(?:2(?:\.5)?|3)?-(?:turbo|plus|max|long|coder)|gpt-3\.5|o1-mini)(?:$|-|\.)/.test(m);
+}
+
+function detectTextOnlyVisionModelHint(model) {
+  const raw = String(model || '').trim();
+  if (!isLikelyTextOnlyVisionModel(raw)) return '';
+  return `「${raw}」通常仅支持纯文本，不支持图片输入；截图识题请改用视觉模型（如 deepseek-flash、qwen3-vl-plus、gpt-4o 等）。`;
+}
+
 const REASONING_EFFORT_OPTIONS = [
   { value: 'default', label: '跟随模型默认（不传思考参数）' },
   { value: 'none', label: 'none · 关闭思考（首字最快，推荐实时面试）' },
@@ -1331,19 +1345,24 @@ export function SettingsView({
                             </div>
                             <div className="mc-field">
                               <label className="mc-field-label">视觉模型 ID</label>
-                              <ModelPickerField
-                                value={ep.model || ''}
-                                onChange={val => updateEndpoint(idx, { model: val })}
-                                placeholder="填写或拉取视觉模型 ID"
-                                ariaLabel={`接口 ${idx + 1} 视觉模型 ID`}
-                                baseUrl={ep.baseUrl}
-                                apiKey={ep.apiKey}
-                                slot="vision-endpoint"
-                                endpointId={ep.id}
-                                proxyUrl={ep.proxyUrl}
-                                compact
-                              />
-                            </div>
+                                <ModelPickerField
+                                  value={ep.model || ''}
+                                  onChange={val => updateEndpoint(idx, { model: val })}
+                                  placeholder="填写或拉取视觉模型 ID"
+                                  ariaLabel={`接口 ${idx + 1} 视觉模型 ID`}
+                                  baseUrl={ep.baseUrl}
+                                  apiKey={ep.apiKey}
+                                  slot="vision-endpoint"
+                                  endpointId={ep.id}
+                                  proxyUrl={ep.proxyUrl}
+                                  compact
+                                />
+                                {detectTextOnlyVisionModelHint(ep.model) && (
+                                  <div className="mc-field-hint" style={{ color: 'var(--warn, #b45309)', marginTop: 4 }}>
+                                    {detectTextOnlyVisionModelHint(ep.model)}
+                                  </div>
+                                )}
+                              </div>
                           </div>
 
                           <details className="mc-fold-inline" style={{ margin: '0 -12px -12px' }}>
@@ -2351,7 +2370,7 @@ export function SettingsView({
                   <div>
                     <h3 className="mc-card-title">版本与软件更新</h3>
                     <p className="mc-card-desc">
-                      当前版本：{appVersionInfo?.name || 'CueDesk'} v{appVersionInfo?.version || '1.0.2'}
+                      当前版本：{appVersionInfo?.name || 'CueDesk'} v{appVersionInfo?.version || '1.0.3'}
                       {appVersionInfo?.releaseDate ? `（${appVersionInfo.releaseDate}）` : ''}
                       {appVersionInfo?.repo ? ` · GitHub: ${appVersionInfo.repo}` : ''}
                     </p>

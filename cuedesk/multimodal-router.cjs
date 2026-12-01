@@ -62,7 +62,27 @@ function validateEndpoint(endpoint, index) {
 }
 
 function parseCompletion(raw) {
-  if (raw.status < 200 || raw.status >= 300) throw failure(`HTTP_${raw.status}`);
+  if (raw.status < 200 || raw.status >= 300) {
+    let errMsg = '';
+    let errCode = '';
+    try {
+      const parsed = JSON.parse(String(raw.body || ''));
+      errMsg = String(parsed?.error?.message || parsed?.message || '');
+      errCode = String(parsed?.error?.code || parsed?.code || '');
+    } catch {
+      errMsg = String(raw.body || '').slice(0, 1000);
+    }
+    if ((raw.status === 400 || raw.status === 422) && /unknown variant\s*[`'"]?image_url[`'"]?|does\s+not\s+support\s+(?:image|vision|multimodal)|image_url.*not\s+support|multimodal.*not\s+support|vision.*not\s+support|expected\s+text|不支持(?:图片|图像|视觉|多模态)/i.test(errMsg)) {
+      throw failure('UNSUPPORTED_IMAGE');
+    }
+    if ((raw.status === 400 || raw.status === 404) && /model.{0,24}not found|model_not_found|invalid.{0,12}model|unknown model|模型不存在/i.test(`${errMsg} ${errCode}`)) {
+      throw failure('MODEL_NOT_FOUND');
+    }
+    if (raw.status === 402 || /insufficient.{0,16}balance|余额不足/i.test(errMsg)) {
+      throw failure('INSUFFICIENT_BALANCE');
+    }
+    throw failure(`HTTP_${raw.status}`);
+  }
   let result;
   try { result = JSON.parse(raw.body); } catch { throw failure('INVALID_JSON'); }
   const choice = result?.choices?.[0];
@@ -282,12 +302,23 @@ function createRouter({ directory, defaultsDirectory, safeStorage, transport }) 
       ? '请识别截图中的问题或内容，并按照当前场景给出答案和必要的依据。'
       : '请根据最近对话回答最新的问题。');
     const imageDataUrls = Array.isArray(input.imageDataUrls) ? input.imageDataUrls : input.imageDataUrl ? [input.imageDataUrl] : [];
-    const content = imageDataUrls.length ? [...imageDataUrls.map(url => ({ type: 'image_url', image_url: { url } })), { type: 'text', text: question }] : question;
+    const content = imageDataUrls.length ? [{ type: 'text', text: question }, ...imageDataUrls.map(url => ({ type: 'image_url', image_url: { url } }))] : question;
     messages.push({ role: 'user', content });
     return messages;
   }
   function errorLabel(code) {
-    return ({ TIMEOUT: '超时', REFUSAL: '拒答', EMPTY: '空回答', INVALID_JSON: '响应格式错误', NETWORK: '网络错误', KEY_UNAVAILABLE: '密钥不可用' })[code] || (/^HTTP_\d+$/.test(code) ? code.replace('_', ' ') : '接口错误');
+    return ({
+      TIMEOUT: '超时',
+      REFUSAL: '拒答',
+      EMPTY: '空回答',
+      INVALID_JSON: '响应格式错误',
+      NETWORK: '网络错误',
+      KEY_UNAVAILABLE: '密钥不可用',
+      UNSUPPORTED_IMAGE: 'HTTP 400（当前模型不支持图片，请改用视觉模型）',
+      MODEL_NOT_FOUND: '模型 ID 无效或无权限',
+      INSUFFICIENT_BALANCE: '账户余额不足',
+      HTTP_402: 'HTTP 402（余额不足）'
+    })[code] || (/^HTTP_\d+$/.test(code) ? code.replace('_', ' ') : '接口错误');
   }
   async function attempt(endpoint, messages, signal) {
     if (signal?.aborted) throw abortError();

@@ -167,7 +167,7 @@ function buildApplyScript({ pid, stagingRoot, portableRoot, zipPath = '' }) {
 function createAppUpdater({
   portableRoot,
   userDataDir,
-  currentVersion = '1.0.2',
+  currentVersion = '1.0.3',
   releaseDate = '',
   repo = DEFAULT_REPO,
   apiBase = 'https://api.github.com',
@@ -199,7 +199,7 @@ function createAppUpdater({
     } catch {}
     return {
       name: manifest?.name || 'CueDesk',
-      version: String(manifest?.version || currentVersion || '1.0.2'),
+      version: String(manifest?.version || currentVersion || '1.0.3'),
       releaseDate: String(manifest?.release_date || releaseDate || ''),
       repo: String(manifest?.repo || repo || DEFAULT_REPO),
       portableRoot: rootDir

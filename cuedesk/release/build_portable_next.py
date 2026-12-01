@@ -31,8 +31,8 @@ iu = importlib.util.module_from_spec(spec_iu)
 spec_iu.loader.exec_module(iu)
 
 APP_NAME = "CueDesk"
-APP_VERSION = "1.0.2"
-RELEASE_DATE = "2026-11-30"
+APP_VERSION = "1.0.3"
+RELEASE_DATE = "2026-12-01"
 APP_REPO = "Drchennnn/CueDesk"
 
 MAIN = "out/main/index.js"
@@ -110,6 +110,8 @@ def copy_baseline_runtime(baseline: Path, destination: Path) -> None:
     extra_tools_dir = PROJECT / "tools"
     if extra_tools_dir.is_dir():
         for src in extra_tools_dir.glob("*.cjs"):
+            if src.name == "kb-ingest.cjs":
+                continue
             shutil.copy2(src, tools / src.name)
 
     shutil.copy2(HERE / "portable-bootstrap.cjs", tools / "portable-bootstrap.cjs")
@@ -121,6 +123,13 @@ def copy_baseline_runtime(baseline: Path, destination: Path) -> None:
     multimodal_src = PROJECT / "multimodal-router.cjs"
     if multimodal_src.is_file():
         shutil.copy2(multimodal_src, destination / "app/resources/multimodal/multimodal-router.cjs")
+
+    prompts_src = PROJECT / "prompts"
+    if prompts_src.is_dir():
+        prompts_dst = destination / "app/resources/multimodal/prompts"
+        prompts_dst.mkdir(parents=True, exist_ok=True)
+        for src in prompts_src.glob("*.md"):
+            shutil.copy2(src, prompts_dst / src.name)
 
     # Rename packaged Electron shell executable to CueDesk.exe and stamp custom icon
     old_app_exe = destination / "app/MeetingCopilot.exe"
@@ -193,13 +202,32 @@ def verify_build(destination: Path) -> dict:
         finally:
             tmp.unlink(missing_ok=True)
 
-    private_markers = [str(Path.home()).encode("utf-8"), b"D:\\download\\", b"D:/download/"]
+    if (destination / "app/resources/tools/kb-ingest.cjs").exists():
+        raise ValueError("Dev-only kb-ingest.cjs must not be packaged into release")
+
+    private_markers = [
+        str(Path.home()).encode("utf-8"),
+        b"D:\\download\\",
+        b"D:/download/",
+        "D:\\学习资料\\".encode("utf-8"),
+        "D:/学习资料/".encode("utf-8"),
+    ]
     for name, entry in bp.members(header):
         if not name.startswith("out/") or "offset" not in entry or entry.get("unpacked"):
             continue
         content = bp.asar.read_member(raw, header, offset, name)
         if any(marker in content for marker in private_markers):
             raise ValueError(f"Local personal path found in packaged member: {name}")
+
+    for scan_dir in (destination / "app/resources/tools", destination / "app/resources/multimodal"):
+        if not scan_dir.is_dir():
+            continue
+        for file in scan_dir.rglob("*"):
+            if not file.is_file() or file.suffix.lower() not in {".cjs", ".js", ".json", ".md", ".txt"}:
+                continue
+            content = file.read_bytes()
+            if any(marker in content for marker in private_markers):
+                raise ValueError(f"Local personal path found in packaged resource: {file}")
 
     main_bytes = bp.asar.read_member(raw, header, offset, MAIN).decode("utf-8")
     if "openSetupWindow(" in main_bytes.split("electron.ipcMain.handle(IPC.onboardingRerun", 1)[1]:

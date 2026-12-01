@@ -309,3 +309,66 @@ test('case settings-partial: omits untouched apiKey, preserves unrelated vision 
   assert.equal(llmOnlyPatch.multimodal, undefined);
   assert.equal(llmOnlyPatch.asr, undefined);
 });
+
+test('audioController serializes concurrent start/setSecondaryMic/stop and blocks duplicate MicCapture emission', async () => {
+  const { audioController } = await loadCore();
+  const sent = [];
+  const activeMics = new Set();
+  let micSeq = 0;
+
+  class SlowLoopback {
+    async start(cb) {
+      await new Promise(r => setTimeout(r, 15));
+      this.timer = setInterval(() => cb(new ArrayBuffer(8), Date.now()), 20);
+      this.timer.unref?.();
+    }
+    async stop() { clearInterval(this.timer); }
+  }
+  class SlowMic {
+    constructor() { this.id = ++micSeq; }
+    async start(_devId, cb) {
+      await new Promise(r => setTimeout(r, 15));
+      this.cb = cb;
+      activeMics.add(this.id);
+      this.timer = setInterval(() => cb(new ArrayBuffer(4), this.id), 15);
+      this.timer.unref?.();
+    }
+    async stop() {
+      clearInterval(this.timer);
+      activeMics.delete(this.id);
+    }
+    emitStale() { this.cb?.(new ArrayBuffer(4), -1); }
+  }
+
+  const micsCreated = [];
+  class TrackedMic extends SlowMic {
+    constructor() { super(); micsCreated.push(this); }
+  }
+
+  const ctrl = audioController.createAudioController({
+    LoopbackCapture: SlowLoopback,
+    MicCapture: TrackedMic,
+    sendPcm: (_buf, ts, ch) => sent.push({ ts, ch }),
+    notifyStarted: () => {},
+    notifyStopped: () => {}
+  });
+
+  // Race start(system+mic) and setSecondaryMic(true) concurrently (mimics handleStartSession + handleToggleRecording)
+  await Promise.all([
+    ctrl.start({ audioSource: 'system', micEnabled: true, micDeviceId: 'mic-1' }),
+    ctrl.setSecondaryMic(true, 'mic-1')
+  ]);
+  assert.equal(activeMics.size, 1, 'concurrent start + setSecondaryMic must leave exactly 1 active MicCapture');
+
+  // Calling setSecondaryMic(true) again on same device must be idempotent
+  await ctrl.setSecondaryMic(true, 'mic-1');
+  assert.equal(activeMics.size, 1);
+
+  await ctrl.stop();
+  assert.equal(activeMics.size, 0);
+
+  // Stale callback from stopped mic must never reach sendPcm
+  const before = sent.length;
+  micsCreated[0]?.emitStale();
+  assert.equal(sent.length, before);
+});

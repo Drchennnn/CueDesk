@@ -49,9 +49,9 @@ test('written screenshot batch sends every image in upload order with one option
   const images = ['data:image/png;base64,AAAA', 'data:image/jpeg;base64,BBBB', 'data:image/png;base64,CCCC'];
   const messages = router.buildMessages({ imageDataUrls: images, question: '第2题也要考虑第一张图。' }, 'shot');
   const user = messages.at(-1);
-  assert.deepEqual(user.content.map(part => part.type), ['image_url', 'image_url', 'image_url', 'text']);
-  assert.deepEqual(user.content.slice(0, 3).map(part => part.image_url.url), images);
-  assert.equal(user.content.at(-1).text, '第2题也要考虑第一张图。');
+  assert.deepEqual(user.content.map(part => part.type), ['text', 'image_url', 'image_url', 'image_url']);
+  assert.equal(user.content[0].text, '第2题也要考虑第一张图。');
+  assert.deepEqual(user.content.slice(1, 4).map(part => part.image_url.url), images);
 });
 
 test('migrates the existing vision configuration once and never overwrites it on restart', t => {
@@ -159,7 +159,8 @@ test('prompt hot reload, scenario selection, language, screenshot, resume, JD, h
   assert.ok(messages[0].content.includes('英文'));
   assert.equal(messages.filter(m => m.role === 'system').length, 1);
   for (const text of ['我的真实经历', '岗位条件', '转录问题', '一致性', '先前答案']) assert.ok(JSON.stringify(messages).includes(text));
-  assert.equal(messages.at(-1).content[0].image_url.url, 'data:image/png;base64,x');
+  assert.equal(messages.at(-1).content[0].type, 'text');
+  assert.equal(messages.at(-1).content[1].image_url.url, 'data:image/png;base64,x');
   fs.writeFileSync(path.join(directory, 'prompts/written.md'), '新的笔试规则');
   assert.ok(router.buildMessages({ question: 'x' })[0].content.includes('新的笔试规则'));
   router.applyPatch({ ...router.getPublic(), mode: 'interview' });
@@ -382,7 +383,8 @@ test('written mode uses one concise standalone prompt shared unchanged by every 
   assert.ok(expected.includes('最短、完整可用的代码'));
   assert.equal(messages[0].content.includes('实时面试提词器'), false);
   assert.equal(JSON.stringify(messages).includes('必要的依据'), false);
-  assert.equal(messages.at(-1).content[1].text, '请直接回答截图中的题目。');
+  assert.equal(messages.at(-1).content[0].text, '请直接回答截图中的题目。');
+  assert.equal(messages.at(-1).content[1].type, 'image_url');
   await router.chat(messages, undefined, () => {}, { answerMode: true });
   assert.equal(seen.length, 4);
   assert.ok(seen.every(sent => sent[0].content === expected));
@@ -400,4 +402,92 @@ test('interview mode preserves original spoken interview and original screenshot
   assert.deepEqual(router.buildMessages({ originalMessages: shot, originalPersona: vision }, 'shot'), shot);
   assert.ok(vision.includes('回答要点或解题思路'));
   assert.equal(JSON.stringify(router.buildMessages({ question: '普通面试问题' })).includes('仅输出最终答案'), false);
+});
+
+test('HTTP 400 image_url unsupported maps cleanly to UNSUPPORTED_IMAGE without leaking body or secrets', async t => {
+  assert.throws(
+    () => parseCompletion({
+      status: 400,
+      body: JSON.stringify({
+        error: {
+          message: "Failed to deserialize the JSON body into the target type: messages[1]: unknown variant `image_url`, expected text secret-key"
+        }
+      })
+    }),
+    { code: 'UNSUPPORTED_IMAGE' }
+  );
+  assert.throws(
+    () => parseCompletion({ status: 400, body: JSON.stringify({ error: { message: 'bad parameter secret-leak' } }) }),
+    err => err.code === 'HTTP_400' && !String(err.message || '').includes('secret-leak')
+  );
+  const { router } = fixture(t, async () => ({
+    status: 400,
+    body: JSON.stringify({ error: { message: "unknown variant 'image_url', expected text private-body" } })
+  }));
+  await assert.rejects(router.chat([]), err => {
+    assert.ok(err.message.includes('不支持图片'));
+    assert.equal(err.message.includes('private-body'), false);
+    assert.equal(err.message.includes('secret-'), false);
+    return true;
+  });
+  const notFound = fixture(t, async () => ({
+    status: 404,
+    body: JSON.stringify({ error: { code: 'model_not_found', message: 'model does not exist secret-x' } })
+  }));
+  await assert.rejects(notFound.router.chat([]), err => {
+    assert.ok(err.message.includes('模型 ID 无效或无权限'));
+    assert.equal(err.message.includes('secret-x'), false);
+    return true;
+  });
+  const noBalance = fixture(t, async () => ({
+    status: 402,
+    body: JSON.stringify({ error: { message: 'Insufficient Balance secret-y' } })
+  }));
+  await assert.rejects(noBalance.router.chat([]), err => {
+    assert.ok(err.message.includes('账户余额不足'));
+    assert.equal(err.message.includes('secret-y'), false);
+    return true;
+  });
+});
+
+test('written prompt includes explicit guard against blank/title-only screenshots', () => {
+  const written = fs.readFileSync(path.join(defaultsDirectory, 'written.md'), 'utf8').trim();
+  assert.ok(written.includes('截图中未检测到题目'));
+});
+
+test('HTTP model_not_found and insufficient balance map cleanly without leaking secrets', async t => {
+  assert.throws(
+    () => parseCompletion({ status: 404, body: JSON.stringify({ error: { code: 'model_not_found', message: 'The model `bad` does not exist secret-x' } }) }),
+    { code: 'MODEL_NOT_FOUND' }
+  );
+  assert.throws(
+    () => parseCompletion({ status: 402, body: JSON.stringify({ error: { message: 'Insufficient Balance secret-y' } }) }),
+    { code: 'INSUFFICIENT_BALANCE' }
+  );
+  const replies = [
+    { status: 404, body: JSON.stringify({ error: { code: 'model_not_found', message: 'model not found secret-0' } }) },
+    { status: 402, body: JSON.stringify({ error: { message: 'Insufficient Balance secret-1' } }) }
+  ];
+  const { router } = fixture(t, async () => replies.shift() || { status: 402, body: '{}' });
+  await assert.rejects(router.chat([]), err => {
+    assert.ok(err.message.includes('模型 ID 无效或无权限'));
+    assert.ok(err.message.includes('账户余额不足'));
+    assert.equal(err.message.includes('secret-'), false);
+    return true;
+  });
+});
+
+test('SettingsView vision hint flags text-only models and ignores real vision models', () => {
+  const src = fs.readFileSync(path.resolve(__dirname, '../cuedesk/ui/src/components/SettingsView.jsx'), 'utf8');
+  const match = src.match(/function isLikelyTextOnlyVisionModel[\s\S]*?\n\}\n\nfunction detectTextOnlyVisionModelHint[\s\S]*?\n\}/);
+  assert.ok(match, 'vision model hint helpers should exist in SettingsView.jsx');
+  const fn = new Function(`${match[0]}; return { isLikelyTextOnlyVisionModel, detectTextOnlyVisionModelHint };`)();
+  for (const textModel of ['deepseek-chat', 'deepseek-reasoner', 'deepseek/deepseek-chat', 'qwen-plus', 'gpt-3.5-turbo']) {
+    assert.equal(fn.isLikelyTextOnlyVisionModel(textModel), true, textModel);
+    assert.ok(fn.detectTextOnlyVisionModelHint(textModel).includes('视觉模型'), textModel);
+  }
+  for (const visionModel of ['deepseek-flash', 'qwen3-vl-plus', 'gpt-4o', 'gemini-2.5-flash', '']) {
+    assert.equal(fn.isLikelyTextOnlyVisionModel(visionModel), false, visionModel);
+    assert.equal(fn.detectTextOnlyVisionModelHint(visionModel), '', visionModel);
+  }
 });

@@ -7,12 +7,13 @@ function planQuestion(q,dialogue,persona){
  const judgment=/你觉得|你认为|最难|难点|挑战|取舍|怎么看|如何选|怎么选|如何评估|怎么评估|\b(?:hardest|challenge|trade[\s-]?off|difficult|most\s+challenging|how\s+would\s+you\s+choose|compare)\b/i.test(q);
  const method=/怎么|如何|怎样|排查|实现|处理|优化|设计|架构|方案|\b(?:how\s+do\s+you|how\s+to|test(?:ing)?|verif\w*|validat\w*|debug|implement|optimize|design|handle)\b/i.test(q);
  const asksInstance=/哪次|讲一次|讲一遍你的实际|具体.{0,8}事故|那次|\b(?:tell\s+me\s+about\s+a\s+time|specific\s+incident|which\s+time|one\s+example\s+when\s+you)\b/i.test(q);
+ const personalFocus=Boolean(dialogue.personal_focus||dialogue.experience);
  const mixed=dialogue.experience&&(concept||/一般|假设|如果|\b(?:generally|in\s+general|suppose|if)\b/i.test(q)||!asksInstance&&/怎么|如何|怎样|思路|\b(?:how|approach|strategy)\b/i.test(q));
  const strictPersonal=dialogue.confirm_prior_design||dialogue.experience&&!mixed;
  const design=dialogue.design||/架构|系统设计|设计方案|\bsystem\s+design\b/i.test(q);
  const demanding=design&&/跨地域|多地域|跨机房|强一致|千万|亿级|两地三中心|容灾|全球/.test(q);
  const bounded=Boolean(demanding&&persona&&!persona.skills.some(s=>s.level==='independent'&&/架构|分布式/.test(s.area)));
- const technical=concept||design||facets(q).length>0||dialogue.intents?.includes('technical');
+ const technical=(!personalFocus&&(concept||design||facets(q).length>0||dialogue.intents?.includes('technical')))||(personalFocus&&concept);
  const enumeration=technical&&!bounded&&/(?:有哪些|有什么|哪几种|几种|常见|常用).{0,12}(?:方法|策略|方式|类型|结构|模型|方案)|(?:方法|策略|方式|类型|结构|模型|方案).{0,10}(?:有哪些|有什么|哪几种|几种)|怎么分类|如何分类|有(?:哪|几).{0,4}种/.test(q);
  return {
   presentation:{mode:technical?(enumeration?'named_methods':'term_then_plain'):'natural_answer',instruction:technical?'先说必要的专业名称，紧接一句人话解释它做什么、为什么用。方法分类题可列3—4种常见做法，每种名称加一句解释；具体项目只说材料支持的实际做法，架构题只命名用到的关键设计。一般知识不改写成本人做过，不为显得专业补高级术语。':'按当前问题自然回答，不强加技术分类。'},
@@ -21,7 +22,7 @@ function planQuestion(q,dialogue,persona){
   intents:[...new Set([...(dialogue.intents||[]),...(concept?['concept']:[]),...(judgment?['judgment']:[]),...(mixed?['mixed']:[])])],
   strict_personal:strictPersonal,mixed,allow_reference:!strictPersonal,
   allow_project_example:!strictPersonal&&!concept&&(judgment||method||design),
-  reference_first:!strictPersonal&&!dialogue.experience&&!design&&(technical||judgment),
+  reference_first:!strictPersonal&&!dialogue.experience&&!personalFocus&&!design&&(technical||judgment),
   reference_policy:'优先使用匹配的本地技术参考；采用其中的解释或方法时引用对应来源，项目事实和假设设计分别表述；没有直接支持的内容不凑引用。',
   response_depth:bounded?'bounded_design':design?'small_design':concept?'foundation':judgment?'judgment_with_one_example':'focused_answer',
   has_confirmed_profile:Boolean(persona),

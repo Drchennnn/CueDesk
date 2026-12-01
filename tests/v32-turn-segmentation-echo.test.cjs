@@ -404,3 +404,79 @@ test('applyLlmEvent retracts skipped empty auto cards & findRetroactiveEchoMeIds
   const pruned = pruneSegmentsByIds(s, ids);
   assert.deepEqual(pruned.segments.map(x => x.id), [2]);
 });
+
+test('TurnAggregator & classifyTurn: Doubao false-question lead-ins buffer as Tier C, long revision window merges 5s pauses, and short crosstalk does not kill revision', async () => {
+  const { turnPolicy } = await loadUiModules();
+
+  // Pseudo-question lead-ins with trailing '?' must hold in Tier C until substantive follow-up arrives
+  for (const leadin of [
+    '那我想问一下，呃，你觉得微调这个事儿？',
+    '那我们其中想做的一件事呢？',
+    '对，我问几个问题吧？比如说你来这个。'
+  ]) {
+    const v = turnPolicy.classifyTurn(leadin);
+    assert.equal(v.tier, 'C', `expected Tier C for Doubao lead-in: ${leadin}, got ${JSON.stringify(v)}`);
+  }
+  assert.equal(turnPolicy.classifyTurn('你当时分块怎么做的？').tier, 'A');
+  assert.equal(turnPolicy.classifyTurn('微调的 pipeline 是什么样的？').tier, 'A');
+
+  // Long mode merges 5.0s pauses into the same question card via extended revisionWindowMs (6500ms)
+  const clock = createFakeClock(20000);
+  const dispatched = [];
+  const revised = [];
+  const agg = turnPolicy.createTurnAggregator({
+    getMode: () => 'long',
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    onDispatch: (p) => { dispatched.push({ qid: 'q-1', ...p }); return 'q-1'; },
+    onRevise: (p) => { revised.push(p); }
+  });
+
+  agg.onSegment({ id: 1, text: '那我想问一下，呃，你觉得微调这个事儿？', ts: clock.now() });
+  clock.advance(1000);
+  assert.equal(dispatched.length, 0, 'lead-in must stay buffered at 1s in long mode');
+  agg.onSegment({ id: 2, text: '它的 pipeline 是什么样的？', ts: clock.now() });
+  clock.advance(400);
+  assert.equal(dispatched.length, 1);
+  assert.deepEqual(dispatched[0].sourceSegmentIds, [1, 2]);
+
+  // 5 seconds later, interviewer clarifies -> should revise q-1 in-place
+  clock.advance(5000);
+  assert.equal(
+    turnPolicy.shouldCloseRevisionOnMeSpeech({
+      text: '那我想问一下',
+      isPartial: false,
+      echoGuardOn: true,
+      audioSource: 'system',
+      nowTs: clock.now(),
+      lastThemActivityTs: clock.now() - 200
+    }),
+    false,
+    'short garbled crosstalk near them activity must not kill revision window'
+  );
+  agg.onSegment({ id: 3, text: '而且基准测试怎么选？', ts: clock.now() });
+  clock.advance(300);
+  assert.equal(dispatched.length, 1);
+  assert.equal(revised.length, 1);
+  assert.match(revised[0].fullPrompt, /基准测试怎么选/);
+
+  // Real candidate answer after gap closes revision cleanly
+  assert.equal(
+    turnPolicy.shouldCloseRevisionOnMeSpeech({
+      text: '我先从数据标注和样本整理开始说，然后讲监督微调',
+      isPartial: false,
+      echoGuardOn: true,
+      audioSource: 'system',
+      nowTs: clock.now() + 2000,
+      lastThemActivityTs: clock.now()
+    }),
+    true
+  );
+
+  // Verify reduced double-buffering latency in long mode while keeping 6500ms revision window
+  const longTimings = turnPolicy.getSegmentationTimings('long');
+  assert.equal(longTimings.tierAMs, 150);
+  assert.equal(longTimings.tierBMs, 480);
+  assert.equal(longTimings.revisionWindowMs, 6500);
+});
